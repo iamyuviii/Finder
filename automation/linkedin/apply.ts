@@ -60,82 +60,43 @@ async function debugClickables(page: Page) {
 
 /** Dismiss cookie banners, messaging overlays, notification prompts, etc. */
 async function dismissOverlays(page: Page) {
-  // --- Close the messaging widget (bottom-right in screenshot) ---
-  // This overlay intercepts clicks on the main page
-  try {
-    // Try to minimize / close the messaging overlay
-    const msgCloseSelectors = [
-      '.msg-overlay-bubble-header__control--close-btn',
-      'button[data-control-name="overlay.close_overlay"]',
-      '.msg-overlay-bubble-header button[aria-label*="close" i]',
-      '.msg-overlay-bubble-header button[aria-label*="minimize" i]',
-      '.msg-overlay-list-bubble button[aria-label*="close" i]',
-      '.msg-overlay-list-bubble button[aria-label*="minimize" i]',
-    ];
-    for (const sel of msgCloseSelectors) {
-      const btn = page.locator(sel).first();
-      if (await btn.isVisible({ timeout: 500 }).catch(() => false)) {
-        await btn.click({ force: true, timeout: 1500 }).catch(() => {});
-        await page.waitForTimeout(300);
-        log("overlay", `Closed messaging widget: ${sel}`);
-      }
-    }
-  } catch {
-    // ignore
-  }
-
-  // --- Also try to remove the messaging widget entirely via JS ---
-  try {
-    await page.evaluate(() => {
-      const msgOverlays = document.querySelectorAll(
-        '.msg-overlay-list-bubble, .msg-overlay-bubble-header, aside.msg-overlay-container, [class*="msg-overlay"]'
-      );
-      msgOverlays.forEach((el) => {
-        (el as HTMLElement).style.display = "none";
-      });
+  // Remove the messaging widget entirely via JS (fastest approach)
+  await page.evaluate(() => {
+    const msgOverlays = document.querySelectorAll(
+      '.msg-overlay-list-bubble, .msg-overlay-bubble-header, aside.msg-overlay-container, [class*="msg-overlay"]'
+    );
+    msgOverlays.forEach((el) => {
+      (el as HTMLElement).style.display = "none";
     });
-  } catch {
-    // ignore
-  }
+  }).catch(() => {});
 
-  const overlaySelectors = [
-    // Cookie-consent / GDPR banners
+  // Click-dismiss any visible overlays (all in parallel)
+  const allOverlaySelectors = [
+    '.msg-overlay-bubble-header__control--close-btn',
+    'button[data-control-name="overlay.close_overlay"]',
+    '.msg-overlay-bubble-header button[aria-label*="close" i]',
+    '.msg-overlay-bubble-header button[aria-label*="minimize" i]',
     'button[action-type="DENY"]',
     'button:has-text("Reject")',
     'button:has-text("Accept cookies")',
-    'button:has-text("Accept & Close")',
-    // Notification prompts
     'button[aria-label="Dismiss"]',
-    'button[aria-label="Close"]',
-    // Premium upsell banners
     'button:has-text("Not now")',
     'button:has-text("No thanks")',
   ];
-  for (const sel of overlaySelectors) {
-    try {
+  await Promise.allSettled(
+    allOverlaySelectors.map(async (sel) => {
       const btn = page.locator(sel).first();
-      if (await btn.isVisible({ timeout: 500 }).catch(() => false)) {
-        await btn.click({ force: true, timeout: 1500 }).catch(() => {});
-        await page.waitForTimeout(300);
+      if (await btn.isVisible({ timeout: 300 }).catch(() => false)) {
+        await btn.click({ force: true, timeout: 800 }).catch(() => {});
       }
-    } catch {
-      // ignore
-    }
-  }
+    })
+  );
 }
 
 /** Wait for the job detail page to render (the right panel with apply button). */
 async function waitForJobDetail(page: Page) {
-  // First, wait for network to settle — the Easy Apply button is rendered by JS
-  // after LinkedIn's API calls finish.
-  try {
-    await page.waitForLoadState("networkidle", { timeout: 15000 });
-  } catch {
-    log("wait", "networkidle timed out, continuing anyway");
-  }
-
-  // Now look for known detail-page markers
-  const detailSelectors = [
+  // Race all selectors at once instead of checking sequentially
+  const selectors = [
     ".jobs-unified-top-card",
     ".job-details-jobs-unified-top-card__container--two-pane",
     ".jobs-details__main-content",
@@ -143,41 +104,29 @@ async function waitForJobDetail(page: Page) {
     ".job-details-segment-top-card",
     'button.jobs-apply-button',
     'button:has-text("Easy Apply")',
+    'a[aria-label*="Easy Apply" i]',
+    'a[href*="/apply/"][href*="openSDUIApplyFlow"]',
   ];
-  for (const sel of detailSelectors) {
-    try {
-      await page.waitForSelector(sel, { timeout: 4000 });
-      log("wait", `Job detail ready: ${sel}`);
-      return;
-    } catch {
-      continue;
-    }
-  }
 
-  // Role-based fallback — look for any button OR link with "apply" in its accessible name
-  for (const role of ["link", "button"] as const) {
-    try {
-      const applyEl = page.getByRole(role, { name: /apply/i }).first();
-      await applyEl.waitFor({ state: "visible", timeout: 5000 });
-      log("wait", `Job detail ready (found Apply via getByRole('${role}'))`);
-      return;
-    } catch {
-      continue;
-    }
-  }
+  const raceResult = await Promise.race([
+    // Race all CSS selectors
+    ...selectors.map((sel) =>
+      page.waitForSelector(sel, { timeout: 8000 }).then(() => sel).catch(() => null)
+    ),
+    // Also race role-based checks
+    page.getByRole("link", { name: /apply/i }).first()
+      .waitFor({ state: "visible", timeout: 8000 }).then(() => "role:link").catch(() => null),
+    page.getByRole("button", { name: /apply/i }).first()
+      .waitFor({ state: "visible", timeout: 8000 }).then(() => "role:button").catch(() => null),
+    // Absolute fallback: just wait 8s max
+    new Promise<null>((r) => setTimeout(() => r(null), 8000)),
+  ]);
 
-  // Also check for the Easy Apply <a> tag directly
-  try {
-    await page.waitForSelector('a[aria-label*="Easy Apply" i]', { timeout: 5000 });
-    log("wait", "Job detail ready (found <a> with aria-label Easy Apply)");
-    return;
-  } catch {
-    // proceed anyway
+  if (raceResult) {
+    log("wait", `Job detail ready: ${raceResult}`);
+  } else {
+    log("wait", "No detail selectors matched within 8s, continuing anyway");
   }
-
-  // Last resort: just give the SPA a few more seconds
-  log("wait", "No known detail selectors found, waiting 5s for SPA render");
-  await page.waitForTimeout(5000);
 }
 
 /** Check if the user has already applied to this job. */
@@ -187,12 +136,11 @@ async function isAlreadyApplied(page: Page): Promise<boolean> {
     page.locator('li-icon[type="success-pebble-icon"]').first(),
     page.locator('.jobs-details-top-card__apply-status').first(),
   ];
-  for (const m of markers) {
-    if (await m.isVisible({ timeout: 800 }).catch(() => false)) {
-      return true;
-    }
-  }
-  return false;
+  // Check all markers in parallel
+  const results = await Promise.all(
+    markers.map((m) => m.isVisible({ timeout: 300 }).catch(() => false))
+  );
+  return results.some(Boolean);
 }
 
 /**
@@ -207,20 +155,16 @@ async function isAlreadyApplied(page: Page): Promise<boolean> {
  * All strategies search both <a> and <button> elements, plus [role="button"].
  */
 async function clickEasyApply(page: Page): Promise<boolean> {
-  // Scroll to top so the apply element is in view
+  // Quick scroll to top + overlay dismiss (no extra waits)
   await page.evaluate(() => window.scrollTo(0, 0));
-  await page.waitForTimeout(800);
-
-  // Dismiss any overlays that might intercept the click
   await dismissOverlays(page);
-  await page.waitForTimeout(400);
 
-  // Helper: attempt to click a locator with force:true
+  // Helper: attempt to click a locator with force:true (reduced timeouts)
   const forceClick = async (loc: Locator, label: string): Promise<boolean> => {
     try {
-      if (!(await loc.isVisible({ timeout: 2000 }).catch(() => false))) return false;
+      if (!(await loc.isVisible({ timeout: 1000 }).catch(() => false))) return false;
       await loc.scrollIntoViewIfNeeded().catch(() => {});
-      await loc.click({ force: true, timeout: 5000 });
+      await loc.click({ force: true, timeout: 3000 });
       log("click", `Clicked via ${label}`);
       return true;
     } catch (e) {
@@ -230,8 +174,8 @@ async function clickEasyApply(page: Page): Promise<boolean> {
   };
 
   // ============================================================
-  // Strategy 1: <a> tag with aria-label containing "Easy Apply"
-  // This is how LinkedIn renders it as of 2025-2026.
+  // Strategy 1 (fast-track): <a> with aria-label "Easy Apply"
+  // This is the known-working selector for LinkedIn 2025-2026.
   // ============================================================
   if (await forceClick(
     page.locator('a[aria-label*="Easy Apply" i]').first(),
@@ -258,80 +202,23 @@ async function clickEasyApply(page: Page): Promise<boolean> {
   // Strategy 3: CSS selectors for both <a> and <button>
   // ============================================================
   const cssSelectors = [
-    // <a> selectors
     'a:has-text("Easy Apply")',
     'a[aria-label*="Apply" i]',
     'a[href*="/apply/"]',
-    // <button> selectors (older LinkedIn layout)
     'button.jobs-apply-button',
-    '.jobs-apply-button--top-card button',
     'button:has-text("Easy Apply")',
-    'button:has-text("Apply now")',
     'button[aria-label*="Easy Apply" i]',
-    'button[aria-label*="Apply" i]',
-    // [role="button"] selectors
     '[role="button"]:has-text("Easy Apply")',
-    '[role="button"][aria-label*="Easy Apply" i]',
   ];
   for (const sel of cssSelectors) {
     if (await forceClick(page.locator(sel).first(), `CSS: ${sel}`)) return true;
   }
 
   // ============================================================
-  // Strategy 4: Scan ALL clickable elements (a, button, [role="button"])
+  // Strategy 4: Scan ALL clickable elements by text content
   // ============================================================
   try {
-    const allClickables = page.locator('a, button, [role="button"]');
-    const count = await allClickables.count();
-    log("click", `Scanning ${count} clickable elements for Apply text...`);
-
-    // First pass: "Easy Apply"
-    for (let i = 0; i < count; i++) {
-      const el = allClickables.nth(i);
-      try {
-        if (!(await el.isVisible())) continue;
-        const text = (await el.textContent())?.replace(/\s+/g, " ").trim() || "";
-        const ariaLabel = (await el.getAttribute("aria-label")) || "";
-        const href = (await el.getAttribute("href")) || "";
-        const combined = `${text} ${ariaLabel} ${href}`;
-        if (/easy\s*apply/i.test(combined) || /\/apply\/.*openSDUIApplyFlow/i.test(href)) {
-          await el.scrollIntoViewIfNeeded().catch(() => {});
-          await el.click({ force: true, timeout: 5000 });
-          log("click", `Clicked element[${i}] via scan: <${await el.evaluate(e => e.tagName)}> "${text.substring(0, 50)}"`);
-          return true;
-        }
-      } catch {
-        continue;
-      }
-    }
-
-    // Second pass: any "Apply" (less strict, exclude Save/Follow)
-    for (let i = 0; i < count; i++) {
-      const el = allClickables.nth(i);
-      try {
-        if (!(await el.isVisible())) continue;
-        const text = (await el.textContent())?.replace(/\s+/g, " ").trim() || "";
-        const ariaLabel = (await el.getAttribute("aria-label")) || "";
-        const combined = `${text} ${ariaLabel}`;
-        if (/\bapply\b/i.test(combined) && !/save|follow|dismiss|interested/i.test(combined)) {
-          await el.scrollIntoViewIfNeeded().catch(() => {});
-          await el.click({ force: true, timeout: 5000 });
-          log("click", `Clicked element[${i}] via loose scan: "${text.substring(0, 50)}"`);
-          return true;
-        }
-      } catch {
-        continue;
-      }
-    }
-  } catch {
-    // ignore
-  }
-
-  // ============================================================
-  // Strategy 5: Coordinate-based mouse click on any Apply element
-  // ============================================================
-  try {
-    const box = await page.evaluate(() => {
+    const clickResult = await page.evaluate(() => {
       const els = Array.from(document.querySelectorAll('a, button, [role="button"]'));
       for (const el of els) {
         const text = (el.textContent || "").replace(/\s+/g, " ").trim();
@@ -340,18 +227,23 @@ async function clickEasyApply(page: Page): Promise<boolean> {
         const combined = `${text} ${ariaLabel} ${href}`;
         const isApply = /easy\s*apply/i.test(combined) || /\/apply\/.*openSDUIApplyFlow/i.test(href);
         if (isApply && (el as HTMLElement).offsetParent !== null) {
-          const rect = el.getBoundingClientRect();
-          if (rect.width > 0 && rect.height > 0) {
-            return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, text: text.substring(0, 60) };
-          }
+          (el as HTMLElement).click();
+          return text.substring(0, 60);
+        }
+      }
+      // Second pass: any "Apply" (less strict)
+      for (const el of els) {
+        const text = (el.textContent || "").replace(/\s+/g, " ").trim();
+        const ariaLabel = el.getAttribute("aria-label") || "";
+        if (/\bapply\b/i.test(`${text} ${ariaLabel}`) && !/save|follow|dismiss|interested/i.test(text) && (el as HTMLElement).offsetParent !== null) {
+          (el as HTMLElement).click();
+          return text.substring(0, 60);
         }
       }
       return null;
     });
-    if (box) {
-      log("click", `Coordinate click at (${Math.round(box.x)}, ${Math.round(box.y)}) on: "${box.text}"`);
-      await page.mouse.click(box.x, box.y);
-      await page.waitForTimeout(800);
+    if (clickResult) {
+      log("click", `JS click on: "${clickResult}"`);
       return true;
     }
   } catch {
@@ -359,7 +251,7 @@ async function clickEasyApply(page: Page): Promise<boolean> {
   }
 
   // ============================================================
-  // Strategy 6: Direct navigation — extract the apply href and goto it
+  // Strategy 5: Direct navigation — extract the apply href and goto it
   // ============================================================
   try {
     const applyUrl = await page.evaluate(() => {
@@ -374,39 +266,14 @@ async function clickEasyApply(page: Page): Promise<boolean> {
     });
     if (applyUrl) {
       log("click", `Direct navigation to apply URL: ${applyUrl.substring(0, 100)}`);
-      await page.goto(applyUrl, { waitUntil: "domcontentloaded", timeout: 30000 });
+      await page.goto(applyUrl, { waitUntil: "domcontentloaded", timeout: 15000 });
       return true;
     }
   } catch {
     // ignore
   }
 
-  // ============================================================
-  // Strategy 7: Focus + Enter on the apply element
-  // ============================================================
-  try {
-    const focused = await page.evaluate(() => {
-      const els = Array.from(document.querySelectorAll('a, button, [role="button"]'));
-      for (const el of els) {
-        const text = (el.textContent || "").replace(/\s+/g, " ").trim();
-        const ariaLabel = el.getAttribute("aria-label") || "";
-        if (/easy\s*apply|\bapply\b/i.test(`${text} ${ariaLabel}`) && !/save|follow|dismiss|interested/i.test(text) && (el as HTMLElement).offsetParent !== null) {
-          (el as HTMLElement).focus();
-          return text.substring(0, 60);
-        }
-      }
-      return null;
-    });
-    if (focused) {
-      log("click", `Focus+Enter on: "${focused}"`);
-      await page.keyboard.press("Enter");
-      return true;
-    }
-  } catch {
-    // ignore
-  }
-
-  // All strategies failed — dump debug info
+  // All strategies failed
   log("click", "ALL strategies FAILED to click Easy Apply");
   await debugClickables(page);
   await debugScreenshot(page, "easy-apply-not-found");
@@ -418,17 +285,7 @@ async function clickEasyApply(page: Page): Promise<boolean> {
  * Returns true if the modal was detected.
  */
 async function waitForApplyModal(page: Page): Promise<boolean> {
-  // Strategy 1: role-based
-  try {
-    const dialog = page.getByRole("dialog").first();
-    await dialog.waitFor({ state: "visible", timeout: 8000 });
-    log("modal", "Modal detected via getByRole('dialog')");
-    return true;
-  } catch {
-    // continue
-  }
-
-  // Strategy 2: CSS selectors
+  // Race all modal detection strategies simultaneously
   const modalSelectors = [
     '.jobs-easy-apply-modal',
     '.jobs-easy-apply-content',
@@ -438,24 +295,37 @@ async function waitForApplyModal(page: Page): Promise<boolean> {
     '.artdeco-modal__content',
     'div[role="dialog"]',
     '.artdeco-modal',
-    // 2025-2026 alternate structures
     'div[class*="easy-apply"]',
     'div[class*="artdeco-modal"]',
   ];
-  for (const sel of modalSelectors) {
-    try {
-      await page.waitForSelector(sel, { timeout: 3000 });
-      log("modal", `Modal detected via CSS: ${sel}`);
-      return true;
-    } catch {
-      continue;
-    }
-  }
 
-  // Strategy 3: check if the URL changed (some apply flows navigate to a new page)
-  const currentUrl = page.url();
-  if (/\/easy-apply\/|\/apply\//i.test(currentUrl)) {
-    log("modal", `Apply flow detected via URL: ${currentUrl}`);
+  const result = await Promise.race([
+    // Role-based dialog detection
+    page.getByRole("dialog").first()
+      .waitFor({ state: "visible", timeout: 6000 })
+      .then(() => "role:dialog")
+      .catch(() => null),
+    // CSS selectors - all racing
+    ...modalSelectors.map((sel) =>
+      page.waitForSelector(sel, { timeout: 6000 }).then(() => sel).catch(() => null)
+    ),
+    // URL-based detection
+    new Promise<string | null>((resolve) => {
+      const check = () => {
+        if (/\/easy-apply\/|\/apply\//i.test(page.url())) {
+          resolve(`url:${page.url().substring(0, 60)}`);
+        }
+      };
+      check();
+      const interval = setInterval(check, 300);
+      setTimeout(() => { clearInterval(interval); resolve(null); }, 6000);
+    }),
+    // Absolute fallback
+    new Promise<null>((r) => setTimeout(() => r(null), 6500)),
+  ]);
+
+  if (result) {
+    log("modal", `Modal detected: ${result}`);
     return true;
   }
 
@@ -477,9 +347,8 @@ async function dismissApplyModal(page: Page) {
   for (const sel of closeSelectors) {
     try {
       const btn = page.locator(sel).first();
-      if (await btn.isVisible({ timeout: 1500 }).catch(() => false)) {
-        await btn.click({ timeout: 2000 });
-        await page.waitForTimeout(500);
+      if (await btn.isVisible({ timeout: 500 }).catch(() => false)) {
+        await btn.click({ timeout: 1000 });
         break;
       }
     } catch {
@@ -490,9 +359,8 @@ async function dismissApplyModal(page: Page) {
   const discardBtn = page.locator(
     'button:has-text("Discard"), button[data-control-name="discard_application_confirm_btn"]'
   ).first();
-  if (await discardBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
-    await discardBtn.click({ timeout: 2000 }).catch(() => {});
-    await page.waitForTimeout(500);
+  if (await discardBtn.isVisible({ timeout: 1000 }).catch(() => false)) {
+    await discardBtn.click({ timeout: 1000 }).catch(() => {});
   }
 }
 
@@ -510,13 +378,11 @@ async function fillFormFields(page: Page, phone?: string) {
       const val = await phoneInput.inputValue().catch(() => "");
       if (!val?.trim()) {
         await phoneInput.fill(phone);
-        await page.waitForTimeout(300);
       }
     }
   }
 
   // --- Empty required text / number inputs ---
-  // LinkedIn marks required fields with an asterisk in the label or aria-required
   const textInputs = page.locator(
     '.jobs-easy-apply-modal input[type="text"], .jobs-easy-apply-modal input[type="number"], .jobs-easy-apply-modal input[type="email"], .artdeco-modal input[type="text"], .artdeco-modal input[type="number"], div[role="dialog"] input[type="text"], div[role="dialog"] input[type="number"]'
   );
@@ -545,7 +411,6 @@ async function fillFormFields(page: Page, phone?: string) {
       } else if (/linkedin|url|portfolio|website|github/i.test(hint)) {
         await input.fill(process.env.LINKEDIN_URL || "");
       }
-      await page.waitForTimeout(200);
     } catch {
       continue;
     }
@@ -573,7 +438,6 @@ async function fillFormFields(page: Page, phone?: string) {
           .nth(firstReal)
           .getAttribute("value");
         if (optVal) await sel.selectOption(optVal);
-        await page.waitForTimeout(200);
       }
     } catch {
       continue;
@@ -598,7 +462,6 @@ async function fillFormFields(page: Page, phone?: string) {
       const first = radios.first();
       if (await first.isVisible().catch(() => false)) {
         await first.check({ force: true });
-        await page.waitForTimeout(200);
       }
     } catch {
       continue;
@@ -620,7 +483,6 @@ async function fillFormFields(page: Page, phone?: string) {
         process.env.LINKEDIN_COVER_NOTE ||
           "I am excited about this opportunity and believe my skills and experience make me a strong fit for this role."
       );
-      await page.waitForTimeout(200);
     } catch {
       continue;
     }
@@ -637,7 +499,6 @@ async function fillFormFields(page: Page, phone?: string) {
       if (!(await cb.isVisible())) continue;
       if (await cb.isChecked()) continue;
       await cb.check({ force: true });
-      await page.waitForTimeout(200);
     } catch {
       continue;
     }
@@ -653,7 +514,7 @@ async function tryClickButton(
   for (const sel of selectors) {
     try {
       const btn = page.locator(sel).first();
-      if (!(await btn.isVisible({ timeout: 1200 }).catch(() => false))) continue;
+      if (!(await btn.isVisible({ timeout: 500 }).catch(() => false))) continue;
       // Ensure the button is enabled (scroll it into view first)
       await btn.scrollIntoViewIfNeeded().catch(() => {});
       const disabled = await btn.isDisabled().catch(() => true);
@@ -739,8 +600,8 @@ export async function applyToLinkedInJobs(
         if (!clicked) {
           // One more try: reload the page and wait longer
           log(job.id, "First attempt failed, reloading page...");
-          await page.reload({ waitUntil: "networkidle", timeout: 30000 }).catch(() => {});
-          await page.waitForTimeout(3000);
+          await page.reload({ waitUntil: "domcontentloaded", timeout: 15000 }).catch(() => {});
+          await waitForJobDetail(page);
           await dismissOverlays(page);
           const retryClick = await clickEasyApply(page);
           if (!retryClick) {
@@ -785,22 +646,22 @@ export async function applyToLinkedInJobs(
         ];
 
         for (let step = 0; step < maxSteps; step++) {
-          await page.waitForTimeout(1200);
+          await page.waitForTimeout(400);
 
           // Try to fill all form fields on this step
           await fillFormFields(page, phone || process.env.LINKEDIN_PHONE);
-          await page.waitForTimeout(600);
+          await page.waitForTimeout(200);
 
           // Check for submit button first
           if (await tryClickButton(page, submitSelectors, "submit")) {
             submitted = true;
-            await page.waitForTimeout(3000);
+            await page.waitForTimeout(1500);
 
             // Some forms show a final confirmation – check for "Done" button
             const doneBtn = page.locator(
               'button:has-text("Done"), button[aria-label="Done"]'
             ).first();
-            if (await doneBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
+            if (await doneBtn.isVisible({ timeout: 1500 }).catch(() => false)) {
               await doneBtn.click().catch(() => {});
             }
             break;
@@ -812,7 +673,7 @@ export async function applyToLinkedInJobs(
             // Buttons may be disabled because required fields are missing.
             // Try filling again (some fields appear after interaction) then retry.
             await fillFormFields(page, phone || process.env.LINKEDIN_PHONE);
-            await page.waitForTimeout(800);
+            await page.waitForTimeout(300);
             const retry = await tryClickButton(page, [...submitSelectors, ...nextSelectors], "retry");
             if (!retry) {
               log(job.id, `Stuck at step ${step + 1} – no clickable button`);
@@ -822,12 +683,12 @@ export async function applyToLinkedInJobs(
               page.locator(s).first().isVisible({ timeout: 500 }).catch(() => false)
             )) {
               submitted = true;
-              await page.waitForTimeout(3000);
+              await page.waitForTimeout(1500);
               break;
             }
           }
 
-          await page.waitForTimeout(1500);
+          await page.waitForTimeout(400);
         }
 
         result.success = submitted;
@@ -848,7 +709,7 @@ export async function applyToLinkedInJobs(
 
       results.push(result);
       onProgress?.(result);
-      await page.waitForTimeout(2500); // Rate limit between applications
+      await page.waitForTimeout(1000); // Rate limit between applications
     }
 
     return results;
