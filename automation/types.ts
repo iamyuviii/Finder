@@ -80,3 +80,17 @@ export interface ApplyResult {
   success: boolean;
   error?: string;
 }
+
+/** A saved search profile with pre-filled filters */
+export interface SearchProfile {
+  id: string;
+  name: string;
+  jobTitle: string;
+  location: string;
+  datePosted: LinkedInDatePosted;
+  experience: LinkedInExperience[];
+  jobType: LinkedInJobType[];
+  remote: LinkedInRemote[];
+  easyApplyOnly: boolean;
+  maxResults: number;
+}

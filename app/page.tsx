@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
-import { Search, Zap, Loader2, Briefcase } from "lucide-react";
+import { useState, useEffect, useCallback } from "react";
+import { Search, Zap, Loader2, Briefcase, User, Save, Trash2, Plus } from "lucide-react";
+import type { SearchProfile } from "@/automation/types";
 
 const DATE_OPTIONS = [
   { value: "past_24_hours", label: "Past 24 hours" },
@@ -43,6 +44,85 @@ interface JobResult {
   easyApply: boolean;
 }
 
+const BUILT_IN_PROFILES: SearchProfile[] = [
+  {
+    id: "ai-intern",
+    name: "AI Intern",
+    jobTitle: "AI Intern",
+    location: "United States",
+    datePosted: "past_week",
+    experience: ["internship"],
+    jobType: ["internship"],
+    remote: ["remote"],
+    easyApplyOnly: true,
+    maxResults: 25,
+  },
+  {
+    id: "ml-engineer",
+    name: "ML Engineer",
+    jobTitle: "Machine Learning Engineer",
+    location: "United States",
+    datePosted: "past_week",
+    experience: ["entry_level", "associate"],
+    jobType: ["full_time"],
+    remote: ["remote", "hybrid"],
+    easyApplyOnly: true,
+    maxResults: 25,
+  },
+  {
+    id: "swe-intern",
+    name: "SWE Intern",
+    jobTitle: "Software Engineer Intern",
+    location: "United States",
+    datePosted: "past_week",
+    experience: ["internship"],
+    jobType: ["internship"],
+    remote: ["remote", "on_site"],
+    easyApplyOnly: true,
+    maxResults: 25,
+  },
+  {
+    id: "data-scientist",
+    name: "Data Scientist",
+    jobTitle: "Data Scientist",
+    location: "United States",
+    datePosted: "past_week",
+    experience: ["entry_level", "associate"],
+    jobType: ["full_time"],
+    remote: ["remote"],
+    easyApplyOnly: true,
+    maxResults: 25,
+  },
+  {
+    id: "frontend-dev",
+    name: "Frontend Developer",
+    jobTitle: "Frontend Developer",
+    location: "United States",
+    datePosted: "past_week",
+    experience: ["entry_level", "associate"],
+    jobType: ["full_time", "contract"],
+    remote: ["remote"],
+    easyApplyOnly: true,
+    maxResults: 25,
+  },
+];
+
+const STORAGE_KEY = "finder-custom-profiles";
+
+function loadCustomProfiles(): SearchProfile[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCustomProfiles(profiles: SearchProfile[]) {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(profiles));
+}
+
 export default function Home() {
   const [jobTitle, setJobTitle] = useState("");
   const [location, setLocation] = useState("");
@@ -52,6 +132,61 @@ export default function Home() {
   const [remote, setRemote] = useState<string[]>([]);
   const [easyApplyOnly, setEasyApplyOnly] = useState(true);
   const [maxResults, setMaxResults] = useState(25);
+
+  const [customProfiles, setCustomProfiles] = useState<SearchProfile[]>([]);
+  const [activeProfileId, setActiveProfileId] = useState<string | null>(null);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [newProfileName, setNewProfileName] = useState("");
+
+  // Load custom profiles from localStorage on mount
+  useEffect(() => {
+    setCustomProfiles(loadCustomProfiles());
+  }, []);
+
+  const allProfiles = [...BUILT_IN_PROFILES, ...customProfiles];
+
+  const applyProfile = useCallback((profile: SearchProfile) => {
+    setJobTitle(profile.jobTitle);
+    setLocation(profile.location);
+    setDatePosted(profile.datePosted as typeof datePosted);
+    setExperience([...profile.experience]);
+    setJobType([...profile.jobType]);
+    setRemote([...profile.remote]);
+    setEasyApplyOnly(profile.easyApplyOnly);
+    setMaxResults(profile.maxResults);
+    setActiveProfileId(profile.id);
+  }, []);
+
+  const handleSaveProfile = () => {
+    const name = newProfileName.trim();
+    if (!name || !jobTitle.trim()) return;
+    const id = `custom-${Date.now()}`;
+    const profile: SearchProfile = {
+      id,
+      name,
+      jobTitle: jobTitle.trim(),
+      location: location.trim(),
+      datePosted: datePosted as SearchProfile["datePosted"],
+      experience: experience as SearchProfile["experience"],
+      jobType: jobType as SearchProfile["jobType"],
+      remote: remote as SearchProfile["remote"],
+      easyApplyOnly,
+      maxResults,
+    };
+    const updated = [...customProfiles, profile];
+    setCustomProfiles(updated);
+    saveCustomProfiles(updated);
+    setActiveProfileId(id);
+    setSavingProfile(false);
+    setNewProfileName("");
+  };
+
+  const handleDeleteProfile = (id: string) => {
+    const updated = customProfiles.filter((p) => p.id !== id);
+    setCustomProfiles(updated);
+    saveCustomProfiles(updated);
+    if (activeProfileId === id) setActiveProfileId(null);
+  };
 
   const [searching, setSearching] = useState(false);
   const [applying, setApplying] = useState(false);
@@ -147,6 +282,103 @@ export default function Home() {
       </header>
 
       <main className="max-w-4xl mx-auto px-6 py-10">
+        {/* ── Profile selector ── */}
+        <section className="mb-8">
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="text-lg font-medium flex items-center gap-2">
+              <User className="w-5 h-5 text-indigo-400" />
+              Profiles
+            </h2>
+            {!savingProfile ? (
+              <button
+                onClick={() => setSavingProfile(true)}
+                className="text-sm text-indigo-400 hover:text-indigo-300 flex items-center gap-1 transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Save current as profile
+              </button>
+            ) : (
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  className="input text-sm !py-1 !px-2 w-40"
+                  placeholder="Profile name"
+                  value={newProfileName}
+                  onChange={(e) => setNewProfileName(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && handleSaveProfile()}
+                  autoFocus
+                />
+                <button
+                  onClick={handleSaveProfile}
+                  disabled={!newProfileName.trim() || !jobTitle.trim()}
+                  className="text-sm text-green-400 hover:text-green-300 disabled:opacity-40 flex items-center gap-1"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  Save
+                </button>
+                <button
+                  onClick={() => { setSavingProfile(false); setNewProfileName(""); }}
+                  className="text-sm text-white/50 hover:text-white/80"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            {/* None / custom */}
+            <button
+              onClick={() => setActiveProfileId(null)}
+              className={`px-3 py-1.5 rounded-lg text-sm transition-colors ${
+                activeProfileId === null
+                  ? "bg-white/10 text-white ring-1 ring-white/20"
+                  : "bg-white/5 text-white/60 hover:bg-white/10"
+              }`}
+            >
+              Custom
+            </button>
+
+            {/* Built-in profiles */}
+            {BUILT_IN_PROFILES.map((p) => (
+              <button
+                key={p.id}
+                onClick={() => applyProfile(p)}
+                className={`px-3 py-1.5 rounded-lg text-sm transition-colors ${
+                  activeProfileId === p.id
+                    ? "bg-indigo-600 text-white"
+                    : "bg-white/5 text-white/80 hover:bg-white/10"
+                }`}
+              >
+                {p.name}
+              </button>
+            ))}
+
+            {/* Custom profiles */}
+            {customProfiles.map((p) => (
+              <div key={p.id} className="flex items-center gap-0.5">
+                <button
+                  onClick={() => applyProfile(p)}
+                  className={`px-3 py-1.5 rounded-l-lg text-sm transition-colors ${
+                    activeProfileId === p.id
+                      ? "bg-indigo-600 text-white"
+                      : "bg-white/5 text-white/80 hover:bg-white/10"
+                  }`}
+                >
+                  {p.name}
+                </button>
+                <button
+                  onClick={() => handleDeleteProfile(p.id)}
+                  className="px-1.5 py-1.5 rounded-r-lg bg-white/5 text-white/40 hover:text-red-400 hover:bg-white/10 transition-colors"
+                  title="Delete profile"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+
         <section className="mb-10">
           <h2 className="text-lg font-medium mb-4">Job search</h2>
           <div className="grid gap-4 sm:grid-cols-2">
