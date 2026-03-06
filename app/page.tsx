@@ -145,6 +145,13 @@ export default function Home() {
   }, []);
 
   const allProfiles = [...BUILT_IN_PROFILES, ...customProfiles];
+  const activeUserProfileId = activeProfileId ?? "custom";
+  const activeProfileName =
+    (activeProfileId
+      ? allProfiles.find((p) => p.id === activeProfileId)?.name
+      : "Custom") ?? "Custom";
+  const activeCustomProfile =
+    activeProfileId ? customProfiles.find((p) => p.id === activeProfileId) ?? null : null;
 
   const applyProfile = useCallback((profile: SearchProfile) => {
     setJobTitle(profile.jobTitle);
@@ -187,6 +194,27 @@ export default function Home() {
     setCustomProfiles(updated);
     saveCustomProfiles(updated);
     if (activeProfileId === id) setActiveProfileId(null);
+  };
+
+  const handleUpdateActiveProfile = () => {
+    if (!activeCustomProfile || !jobTitle.trim()) return;
+    const updated = customProfiles.map((p) =>
+      p.id === activeCustomProfile.id
+        ? {
+            ...p,
+            jobTitle: jobTitle.trim(),
+            location: location.trim(),
+            datePosted: datePosted as SearchProfile["datePosted"],
+            experience: [...(experience as SearchProfile["experience"])],
+            jobType: [...(jobType as SearchProfile["jobType"])],
+            remote: [...(remote as SearchProfile["remote"])],
+            easyApplyOnly,
+            maxResults,
+          }
+        : p
+    );
+    setCustomProfiles(updated);
+    saveCustomProfiles(updated);
   };
 
   const [searching, setSearching] = useState(false);
@@ -258,7 +286,7 @@ export default function Home() {
           remote: remote.length ? remote : undefined,
           easyApplyOnly,
           maxApplications: maxResults,
-          userProfile: loadUserProfile(),
+          userProfile: loadUserProfile(activeUserProfileId),
         }),
       });
       const data = await res.json();
@@ -285,7 +313,7 @@ export default function Home() {
 
       <main className="max-w-4xl mx-auto px-6 py-10">
         {/* ── User Profile for AI form filling ── */}
-        <UserProfileForm />
+        <UserProfileForm profileId={activeUserProfileId} profileLabel={activeProfileName} />
 
         {/* ── Profile selector ── */}
         <section className="mb-8">
@@ -294,41 +322,56 @@ export default function Home() {
               <User className="w-5 h-5 text-indigo-400" />
               Profiles
             </h2>
-            {!savingProfile ? (
-              <button
-                onClick={() => setSavingProfile(true)}
-                className="text-sm text-indigo-400 hover:text-indigo-300 flex items-center gap-1 transition-colors"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Save current as profile
-              </button>
-            ) : (
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  className="input text-sm !py-1 !px-2 w-40"
-                  placeholder="Profile name"
-                  value={newProfileName}
-                  onChange={(e) => setNewProfileName(e.target.value)}
-                  onKeyDown={(e) => e.key === "Enter" && handleSaveProfile()}
-                  autoFocus
-                />
+            <div className="flex items-center gap-3">
+              {!savingProfile && activeCustomProfile && (
                 <button
-                  onClick={handleSaveProfile}
-                  disabled={!newProfileName.trim() || !jobTitle.trim()}
-                  className="text-sm text-green-400 hover:text-green-300 disabled:opacity-40 flex items-center gap-1"
+                  onClick={handleUpdateActiveProfile}
+                  disabled={!jobTitle.trim()}
+                  className="text-sm text-emerald-400 hover:text-emerald-300 disabled:opacity-40 flex items-center gap-1 transition-colors"
                 >
                   <Save className="w-3.5 h-3.5" />
-                  Save
+                  Update selected profile
                 </button>
+              )}
+              {!savingProfile ? (
                 <button
-                  onClick={() => { setSavingProfile(false); setNewProfileName(""); }}
-                  className="text-sm text-white/50 hover:text-white/80"
+                  onClick={() => setSavingProfile(true)}
+                  className="text-sm text-indigo-400 hover:text-indigo-300 flex items-center gap-1 transition-colors"
                 >
-                  Cancel
+                  <Plus className="w-3.5 h-3.5" />
+                  Save current as profile
                 </button>
-              </div>
-            )}
+              ) : (
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    className="input text-sm !py-1 !px-2 w-40"
+                    placeholder="Profile name"
+                    value={newProfileName}
+                    onChange={(e) => setNewProfileName(e.target.value)}
+                    onKeyDown={(e) => e.key === "Enter" && handleSaveProfile()}
+                    autoFocus
+                  />
+                  <button
+                    onClick={handleSaveProfile}
+                    disabled={!newProfileName.trim() || !jobTitle.trim()}
+                    className="text-sm text-green-400 hover:text-green-300 disabled:opacity-40 flex items-center gap-1"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    Save
+                  </button>
+                  <button
+                    onClick={() => {
+                      setSavingProfile(false);
+                      setNewProfileName("");
+                    }}
+                    className="text-sm text-white/50 hover:text-white/80"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="flex flex-wrap gap-2">

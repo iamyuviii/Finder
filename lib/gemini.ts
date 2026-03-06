@@ -98,6 +98,75 @@ export interface FormFieldContext {
   elementId: string;
 }
 
+function extractJsonObject(text: string): string {
+  const fenced = text.match(/```json\s*([\s\S]*?)```/i);
+  if (fenced?.[1]) return fenced[1].trim();
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  if (start >= 0 && end > start) {
+    return text.slice(start, end + 1).trim();
+  }
+  return text.trim();
+}
+
+/**
+ * Parse resume text into a profile patch using AI.
+ * This avoids heuristic/regex mapping mistakes by delegating field mapping to LLM.
+ */
+export async function parseResumeToProfilePatch(
+  resumeText: string
+): Promise<Partial<UserProfile>> {
+  if (!resumeText.trim()) return {};
+
+  const clipped = resumeText.slice(0, 24000);
+  const prompt = `You extract candidate profile data from resume text.
+
+Return JSON only. No markdown. No explanation.
+If a field is unknown, use empty string, 0, empty array, or empty object.
+
+Target JSON shape:
+{
+  "fullName": "string",
+  "email": "string",
+  "phone": "string",
+  "currentLocation": "string",
+  "yearsOfExperience": 0,
+  "skillsExperience": { "Skill Name": 3 },
+  "currentSalary": "string",
+  "expectedSalary": "string",
+  "salaryCurrency": "string",
+  "currentCTC": "string",
+  "expectedCTC": "string",
+  "noticePeriod": "string",
+  "noticePeriodDays": 0,
+  "comfortableLocations": ["string"],
+  "education": { "degree": "string", "field": "string", "university": "string", "gpa": "string", "graduationYear": "string" },
+  "languages": [{ "name": "string", "proficiency": "string" }],
+  "visaStatus": "string",
+  "workAuthorization": "string",
+  "linkedinUrl": "string",
+  "githubUrl": "string",
+  "portfolioUrl": "string",
+  "websiteUrl": "string",
+  "coverNote": "string",
+  "experience": [{ "company": "string", "role": "string", "from": "string", "to": "string" }],
+  "customAnswers": {}
+}
+
+Resume text:
+${clipped}`;
+
+  try {
+    const response = await generateWithFallback(prompt);
+    const jsonText = extractJsonObject(response);
+    const parsed = JSON.parse(jsonText) as Partial<UserProfile>;
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch (err) {
+    console.error("[literouter] Resume parsing failed:", (err as Error).message);
+    return {};
+  }
+}
+
 /**
  * Use Gemini to decide what value to fill in a form field
  * based on the user's profile and the question context.

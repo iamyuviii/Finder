@@ -1,10 +1,11 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { Save, Plus, Trash2, ChevronDown, ChevronUp } from "lucide-react";
-import type { UserProfile } from "@/automation/types";
+import { useState, useEffect, useRef } from "react";
+import { Save, Plus, Trash2, ChevronDown, ChevronUp, Upload, Loader2 } from "lucide-react";
+import type { UserProfile, RoleResume } from "@/automation/types";
 
-const PROFILE_STORAGE_KEY = "finder-user-profile";
+const LEGACY_PROFILE_STORAGE_KEY = "finder-user-profile";
+const PROFILE_STORAGE_PREFIX = "finder-user-profile:";
 
 const LOCATION_OPTIONS = [
   "Delhi", "Noida", "Gurugram", "Mumbai", "Bangalore", "Hyderabad",
@@ -12,52 +13,177 @@ const LOCATION_OPTIONS = [
   "Kochi", "Indore", "Remote",
 ];
 
-const DEFAULT_PROFILE: UserProfile = {
-  fullName: "",
-  email: "",
-  phone: "",
-  currentLocation: "",
-  willingToRelocate: true,
-  workPreference: "any",
-  yearsOfExperience: 0,
-  skillsExperience: {},
-  currentSalary: "",
-  expectedSalary: "",
-  salaryCurrency: "USD",
-  currentCTC: "",
-  expectedCTC: "",
-  noticePeriod: "",
-  noticePeriodDays: 0,
-  comfortableLocations: [],
-  education: { degree: "", field: "", university: "", gpa: "", graduationYear: "" },
-  languages: [{ name: "English", proficiency: "Native" }],
-  visaStatus: "",
-  workAuthorization: "",
-  linkedinUrl: "",
-  githubUrl: "",
-  portfolioUrl: "",
-  websiteUrl: "",
-  experience: [],
-  coverNote: "",
-  customAnswers: {},
-};
+function normalizeProfileId(profileId?: string): string {
+  const cleaned = (profileId || "custom").trim();
+  return cleaned || "custom";
+}
 
-export function loadUserProfile(): UserProfile {
-  if (typeof window === "undefined") return DEFAULT_PROFILE;
+function profileStorageKey(profileId?: string): string {
+  return `${PROFILE_STORAGE_PREFIX}${normalizeProfileId(profileId)}`;
+}
+
+function createDefaultProfile(): UserProfile {
+  return {
+    fullName: "",
+    email: "",
+    phone: "",
+    currentLocation: "",
+    willingToRelocate: true,
+    workPreference: "any",
+    yearsOfExperience: 0,
+    skillsExperience: {},
+    currentSalary: "",
+    expectedSalary: "",
+    salaryCurrency: "USD",
+    currentCTC: "",
+    expectedCTC: "",
+    noticePeriod: "",
+    noticePeriodDays: 0,
+    comfortableLocations: [],
+    education: { degree: "", field: "", university: "", gpa: "", graduationYear: "" },
+    languages: [{ name: "English", proficiency: "Native" }],
+    visaStatus: "",
+    workAuthorization: "",
+    linkedinUrl: "",
+    githubUrl: "",
+    portfolioUrl: "",
+    websiteUrl: "",
+    experience: [],
+    coverNote: "",
+    customAnswers: {},
+    resumes: [],
+  };
+}
+
+function mergeStoredProfile(raw: string, fallback: UserProfile): UserProfile {
+  const parsed = JSON.parse(raw) as Partial<UserProfile>;
+  const parsedResumes = Array.isArray(parsed.resumes) ? parsed.resumes : [];
+  const singleResume = parsedResumes.length
+    ? [parsedResumes[parsedResumes.length - 1]]
+    : [];
+  return {
+    ...fallback,
+    ...parsed,
+    education: {
+      ...fallback.education,
+      ...(parsed.education || {}),
+    },
+    skillsExperience:
+      parsed.skillsExperience && typeof parsed.skillsExperience === "object"
+        ? parsed.skillsExperience
+        : fallback.skillsExperience,
+    languages: Array.isArray(parsed.languages) ? parsed.languages : fallback.languages,
+    experience: Array.isArray(parsed.experience) ? parsed.experience : fallback.experience,
+    comfortableLocations: Array.isArray(parsed.comfortableLocations)
+      ? parsed.comfortableLocations
+      : fallback.comfortableLocations,
+    customAnswers:
+      parsed.customAnswers && typeof parsed.customAnswers === "object"
+        ? parsed.customAnswers
+        : fallback.customAnswers,
+    // Keep only one resume per profile (latest) for simplified profile management.
+    resumes: singleResume,
+  };
+}
+
+export function loadUserProfile(profileId: string = "custom"): UserProfile {
+  const fallback = createDefaultProfile();
+  if (typeof window === "undefined") return fallback;
   try {
-    const raw = localStorage.getItem(PROFILE_STORAGE_KEY);
-    return raw ? { ...DEFAULT_PROFILE, ...JSON.parse(raw) } : DEFAULT_PROFILE;
+    const key = profileStorageKey(profileId);
+    const raw = localStorage.getItem(key);
+    if (raw) return mergeStoredProfile(raw, fallback);
+
+    // One-time migration from legacy single-profile key to "custom".
+    if (normalizeProfileId(profileId) === "custom") {
+      const legacy = localStorage.getItem(LEGACY_PROFILE_STORAGE_KEY);
+      if (legacy) {
+        const migrated = mergeStoredProfile(legacy, fallback);
+        localStorage.setItem(key, JSON.stringify(migrated));
+        localStorage.removeItem(LEGACY_PROFILE_STORAGE_KEY);
+        return migrated;
+      }
+    }
+
+    return fallback;
   } catch {
-    return DEFAULT_PROFILE;
+    return fallback;
   }
 }
 
-function saveUserProfile(profile: UserProfile) {
-  localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(profile));
+function saveUserProfile(profile: UserProfile, profileId: string = "custom") {
+  localStorage.setItem(profileStorageKey(profileId), JSON.stringify(profile));
 }
 
-export default function UserProfileForm() {
-  const [profile, setProfile] = useState<UserProfile>(DEFAULT_PROFILE);
+function mergeResumeProfilePatch(
+  current: UserProfile,
+  patch: Partial<UserProfile>
+): UserProfile {
+  const next: UserProfile = { ...current };
+  const mutableNext = next as unknown as Record<string, unknown>;
+  const applyStr = (key: keyof UserProfile) => {
+    const incoming = patch[key];
+    if (typeof incoming !== "string") return;
+    if (!incoming.trim()) return;
+    const cur = next[key];
+    if (typeof cur === "string" && !cur.trim()) {
+      mutableNext[key as string] = incoming.trim();
+    }
+  };
+
+  applyStr("fullName");
+  applyStr("email");
+  applyStr("phone");
+  applyStr("currentLocation");
+  applyStr("linkedinUrl");
+  applyStr("githubUrl");
+  applyStr("portfolioUrl");
+  applyStr("websiteUrl");
+  applyStr("coverNote");
+  applyStr("currentSalary");
+  applyStr("expectedSalary");
+  applyStr("salaryCurrency");
+  applyStr("currentCTC");
+  applyStr("expectedCTC");
+  applyStr("noticePeriod");
+  applyStr("visaStatus");
+  applyStr("workAuthorization");
+
+  if ((next.yearsOfExperience ?? 0) === 0 && typeof patch.yearsOfExperience === "number") {
+    next.yearsOfExperience = patch.yearsOfExperience;
+  }
+  if ((next.noticePeriodDays ?? 0) === 0 && typeof patch.noticePeriodDays === "number") {
+    next.noticePeriodDays = patch.noticePeriodDays;
+  }
+  if (patch.skillsExperience && Object.keys(patch.skillsExperience).length > 0) {
+    next.skillsExperience = { ...patch.skillsExperience, ...next.skillsExperience };
+  }
+  if (patch.education) {
+    next.education = { ...patch.education, ...next.education };
+  }
+  if (patch.languages?.length && (!next.languages || next.languages.length === 0)) {
+    next.languages = patch.languages;
+  }
+  if (patch.experience?.length && (!next.experience || next.experience.length === 0)) {
+    next.experience = patch.experience;
+  }
+  if (patch.comfortableLocations?.length && (!next.comfortableLocations || next.comfortableLocations.length === 0)) {
+    next.comfortableLocations = patch.comfortableLocations;
+  }
+
+  return next;
+}
+
+interface UserProfileFormProps {
+  profileId?: string;
+  profileLabel?: string;
+}
+
+export default function UserProfileForm({
+  profileId = "custom",
+  profileLabel = "Custom",
+}: UserProfileFormProps) {
+  const [profile, setProfile] = useState<UserProfile>(() => createDefaultProfile());
   const [saved, setSaved] = useState(false);
   const [expanded, setExpanded] = useState(false);
 
@@ -68,10 +194,20 @@ export default function UserProfileForm() {
   // Custom Q&A state
   const [newQuestion, setNewQuestion] = useState("");
   const [newAnswer, setNewAnswer] = useState("");
+  const [uploadingResume, setUploadingResume] = useState(false);
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [uploadInfo, setUploadInfo] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const uploadInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    setProfile(loadUserProfile());
-  }, []);
+    setProfile(loadUserProfile(profileId));
+    setSaved(false);
+    setUploadFile(null);
+    setUploadInfo(null);
+    setUploadError(null);
+    if (uploadInputRef.current) uploadInputRef.current.value = "";
+  }, [profileId]);
 
   const update = <K extends keyof UserProfile>(key: K, value: UserProfile[K]) => {
     setProfile((prev) => ({ ...prev, [key]: value }));
@@ -87,7 +223,7 @@ export default function UserProfileForm() {
   };
 
   const handleSave = () => {
-    saveUserProfile(profile);
+    saveUserProfile(profile, profileId);
     setSaved(true);
     setTimeout(() => setSaved(false), 2000);
   };
@@ -138,26 +274,130 @@ export default function UserProfileForm() {
     update("customAnswers", next);
   };
 
+  const handleUploadResume = async () => {
+    if (!uploadFile) {
+      setUploadError("Please choose a PDF resume.");
+      return;
+    }
+
+    setUploadingResume(true);
+    setUploadInfo(null);
+    setUploadError(null);
+    try {
+      const fd = new FormData();
+      fd.append("file", uploadFile);
+      fd.append("role", profileId);
+
+      const res = await fetch("/api/resumes/upload", { method: "POST", body: fd });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Resume upload failed");
+      }
+
+      const resume = data.resume as RoleResume;
+      const patch = (data.profilePatch || {}) as Partial<UserProfile>;
+      const hadExistingResume = (profile.resumes || []).length > 0;
+
+      setProfile((prev) => {
+        const merged = mergeResumeProfilePatch(prev, patch);
+        const next = { ...merged, resumes: [resume] };
+        saveUserProfile(next, profileId);
+        return next;
+      });
+      setUploadInfo(
+        hadExistingResume
+          ? `Replaced existing resume with ${resume.fileName}. Profile fields auto-filled using AI parsing.`
+          : `Uploaded ${resume.fileName}. Profile fields auto-filled using AI parsing.`
+      );
+      setUploadFile(null);
+      if (uploadInputRef.current) uploadInputRef.current.value = "";
+      setSaved(true);
+      setTimeout(() => setSaved(false), 1200);
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : "Resume upload failed");
+    } finally {
+      setUploadingResume(false);
+    }
+  };
+
+  const removeResume = () => {
+    setProfile((prev) => {
+      const next = { ...prev, resumes: [] };
+      saveUserProfile(next, profileId);
+      return next;
+    });
+  };
+
   return (
     <section className="mb-10">
       <button
         onClick={() => setExpanded(!expanded)}
         className="w-full flex items-center justify-between text-lg font-medium mb-4 hover:text-indigo-400 transition-colors"
       >
-        <span>Application Profile (for AI form filling)</span>
+        <span>Application Profile (for AI form filling): {profileLabel}</span>
         {expanded ? <ChevronUp className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}
       </button>
 
       {!expanded && (
         <p className="text-sm text-[var(--text-muted)]">
           {profile.fullName
-            ? `Profile: ${profile.fullName} · ${profile.currentLocation || "No location"} · ${profile.yearsOfExperience}y exp`
+            ? `Profile (${profileLabel}): ${profile.fullName} · ${profile.currentLocation || "No location"} · ${profile.yearsOfExperience}y exp · ${(profile.resumes || []).length ? "resume uploaded" : "no resume"}`
             : "No profile set. Expand to fill your details for AI-powered form filling."}
         </p>
       )}
 
       {expanded && (
         <div className="space-y-6 p-5 rounded-xl bg-[var(--surface)] border border-[var(--border)]">
+          {/* ── Resume Upload & AI Autofill ── */}
+          <div>
+            <h3 className="text-sm font-semibold text-indigo-400 uppercase tracking-wide mb-3">
+              Resume
+            </h3>
+            <p className="text-xs text-[var(--text-muted)] mb-3">
+              One resume per profile. Uploading a new file replaces the previous one for this selected profile.
+            </p>
+            <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
+              <input
+                ref={uploadInputRef}
+                className="input"
+                type="file"
+                accept="application/pdf,.pdf"
+                onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
+              />
+              <button
+                type="button"
+                onClick={handleUploadResume}
+                disabled={uploadingResume || !uploadFile}
+                className="btn-primary flex items-center gap-2"
+              >
+                {uploadingResume ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Upload className="w-4 h-4" />
+                )}
+                Upload
+              </button>
+            </div>
+            {uploadError && <p className="mt-2 text-sm text-[var(--error)]">{uploadError}</p>}
+            {uploadInfo && <p className="mt-2 text-sm text-[var(--success)]">{uploadInfo}</p>}
+            {profile.resumes?.[0] && (
+              <div className="mt-3 space-y-2">
+                <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-white/5 border border-white/10">
+                  <div className="min-w-0">
+                    <p className="text-sm truncate">{profile.resumes[0].fileName}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={removeResume}
+                    className="text-white/40 hover:text-red-400 shrink-0"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
           {/* ── Basic Info ── */}
           <div>
             <h3 className="text-sm font-semibold text-indigo-400 uppercase tracking-wide mb-3">Basic Info</h3>

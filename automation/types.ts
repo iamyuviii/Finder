@@ -81,6 +81,16 @@ export interface ApplyResult {
   error?: string;
 }
 
+/** Uploaded resume linked to a role keyword (e.g. "ai", "swe", "data"). */
+export interface RoleResume {
+  id: string;
+  role: string;
+  fileName: string;
+  /** Relative path on disk, e.g. data/resumes/ai_123.pdf */
+  storagePath: string;
+  uploadedAt: string;
+}
+
 /** Pre-filled user profile for AI-powered form filling during Easy Apply */
 export interface UserProfile {
   fullName: string;
@@ -128,6 +138,8 @@ export interface UserProfile {
   }[];
   /** Free-form Q&A pairs for uncommon questions: { "Are you 18+?": "Yes" } */
   customAnswers: Record<string, string>;
+  /** Resume list persisted for backward compatibility. App keeps only one resume per profile. */
+  resumes: RoleResume[];
 }
 
 /** A saved search profile with pre-filled filters */

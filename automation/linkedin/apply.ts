@@ -6,7 +6,7 @@
 import { chromium, type Page, type Locator } from "@playwright/test";
 import { existsSync, mkdirSync } from "fs";
 import { resolve } from "path";
-import type { ApplyResult, JobListing, UserProfile } from "../types";
+import type { ApplyResult, JobListing, RoleResume, UserProfile } from "../types";
 import { getFieldAnswer, pickBestOption, type FormFieldContext } from "@/lib/gemini";
 
 const DEBUG_DIR = resolve(process.cwd(), ".apply-debug");
@@ -196,6 +196,15 @@ async function isUnpaidInForm(page: Page): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+function selectResumeForJob(
+  userProfile: UserProfile | undefined
+): RoleResume | undefined {
+  const resumes = userProfile?.resumes ?? [];
+  if (!resumes.length) return undefined;
+  // One resume per profile. If legacy data has multiple, use the latest uploaded.
+  return [...resumes].sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt))[0];
 }
 
 /**
@@ -567,7 +576,12 @@ function matchEEORadio(questionLower: string, labels: string[]): number | null {
  * Falls back to heuristic defaults when no profile or AI fails.
  * Works in both modal and full-page SDUI apply modes via dynamic container detection.
  */
-async function fillFormFields(page: Page, phone?: string, userProfile?: UserProfile) {
+async function fillFormFields(
+  page: Page,
+  phone?: string,
+  userProfile?: UserProfile,
+  resumePath?: string
+) {
   const useAI = !!userProfile && !!process.env.LITEROUTER_API_KEY;
 
   // Detect form container: modal dialog OR full-page apply content
@@ -597,6 +611,26 @@ async function fillFormFields(page: Page, phone?: string, userProfile?: UserProf
       const val = await phoneInput.inputValue().catch(() => "");
       if (!val?.trim()) {
         await phoneInput.fill(phone || userProfile?.phone || "");
+      }
+    }
+  }
+
+  // --- Resume file upload ---
+  if (resumePath && existsSync(resumePath)) {
+    const fileInputs = page.locator(scoped('input[type="file"]'));
+    const fileCount = await fileInputs.count().catch(() => 0);
+    for (let i = 0; i < fileCount; i++) {
+      try {
+        const input = fileInputs.nth(i);
+        if (!(await input.isVisible().catch(() => false))) continue;
+        const hasFile = await input
+          .evaluate((el: HTMLInputElement) => (el.files?.length || 0) > 0)
+          .catch(() => false);
+        if (hasFile) continue;
+        await input.setInputFiles(resumePath);
+        log("resume", `Uploaded resume file: ${resumePath}`);
+      } catch {
+        continue;
       }
     }
   }
@@ -1032,9 +1066,16 @@ export async function applyToLinkedInJobs(
         company: job.company,
         success: false,
       };
+      const selectedResume = selectResumeForJob(userProfile);
+      const selectedResumePath = selectedResume
+        ? resolve(process.cwd(), selectedResume.storagePath)
+        : undefined;
 
       try {
         log(job.id, `Navigating to: ${job.title} @ ${job.company}`);
+        if (selectedResume) {
+          log(job.id, `Using resume file="${selectedResume.fileName}"`);
+        }
 
         // 1. Navigate and wait for the page to properly render
         await page.goto(job.url, {
@@ -1134,7 +1175,12 @@ export async function applyToLinkedInJobs(
           }).catch(() => {});
 
           // Fill all form fields on this step
-          await fillFormFields(page, phone || process.env.LINKEDIN_PHONE, userProfile);
+          await fillFormFields(
+            page,
+            phone || process.env.LINKEDIN_PHONE,
+            userProfile,
+            selectedResumePath
+          );
           await page.waitForTimeout(500);
 
           // Check for "unpaid" keyword in form content
@@ -1153,7 +1199,12 @@ export async function applyToLinkedInJobs(
             if (postSubmitErrors > 0) {
               log(job.id, `Submit clicked but ${postSubmitErrors} validation errors — form not accepted`);
               // Try filling once more, then give up if errors persist
-              await fillFormFields(page, phone || process.env.LINKEDIN_PHONE, userProfile);
+              await fillFormFields(
+                page,
+                phone || process.env.LINKEDIN_PHONE,
+                userProfile,
+                selectedResumePath
+              );
               await page.waitForTimeout(500);
               const stillErrors = await countValidationErrors(page);
               if (stillErrors > 0) {
@@ -1194,7 +1245,12 @@ export async function applyToLinkedInJobs(
             if (errorCount > 0) {
               log(job.id, `Step ${step + 1}: ${errorCount} validation errors, fields incomplete — cannot proceed`);
               // Try ONE more fill attempt
-              await fillFormFields(page, phone || process.env.LINKEDIN_PHONE, userProfile);
+              await fillFormFields(
+                page,
+                phone || process.env.LINKEDIN_PHONE,
+                userProfile,
+                selectedResumePath
+              );
               await page.waitForTimeout(500);
               const errorsAfterRetry = await countValidationErrors(page);
               const retryClick = await tryClickButton(page, [...submitSelectors, ...nextSelectors], "retry-after-errors");
@@ -1207,7 +1263,12 @@ export async function applyToLinkedInJobs(
               // No validation errors but button not clickable — legacy retry
               log(job.id, `Step ${step + 1}: Next button not found or disabled, retrying fill...`);
               await page.waitForTimeout(500);
-              await fillFormFields(page, phone || process.env.LINKEDIN_PHONE, userProfile);
+              await fillFormFields(
+                page,
+                phone || process.env.LINKEDIN_PHONE,
+                userProfile,
+                selectedResumePath
+              );
               await page.waitForTimeout(500);
 
               const retry = await tryClickButton(page, [...submitSelectors, ...nextSelectors], "retry");
