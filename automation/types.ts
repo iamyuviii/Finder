@@ -81,6 +81,55 @@ export interface ApplyResult {
   error?: string;
 }
 
+/** Pre-filled user profile for AI-powered form filling during Easy Apply */
+export interface UserProfile {
+  fullName: string;
+  email: string;
+  phone: string;
+  currentLocation: string;
+  willingToRelocate: boolean;
+  workPreference: "remote" | "hybrid" | "on-site" | "any";
+  yearsOfExperience: number;
+  /** Skill/language -> years of experience, e.g. { "Python": 3, "React": 2 } */
+  skillsExperience: Record<string, number>;
+  currentSalary: string;
+  expectedSalary: string;
+  salaryCurrency: string;
+  /** Current CTC (Cost to Company) - used for Indian job applications */
+  currentCTC: string;
+  /** Expected CTC */
+  expectedCTC: string;
+  noticePeriod: string;
+  /** Notice period in days (numeric) for form fields that ask "How many days" */
+  noticePeriodDays: number;
+  /** Cities the user is comfortable working in */
+  comfortableLocations: string[];
+  education: {
+    degree: string;
+    field: string;
+    university: string;
+    gpa: string;
+    graduationYear: string;
+  };
+  languages: { name: string; proficiency: string }[];
+  visaStatus: string;
+  workAuthorization: string;
+  linkedinUrl: string;
+  githubUrl: string;
+  portfolioUrl: string;
+  websiteUrl: string;
+  coverNote: string;
+  /** Work experience entries */
+  experience: {
+    company: string;
+    role: string;
+    from: string;
+    to: string;
+  }[];
+  /** Free-form Q&A pairs for uncommon questions: { "Are you 18+?": "Yes" } */
+  customAnswers: Record<string, string>;
+}
+
 /** A saved search profile with pre-filled filters */
 export interface SearchProfile {
   id: string;

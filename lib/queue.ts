@@ -1,5 +1,5 @@
 import { Queue, Worker, type Job } from "bullmq";
-import type { JobSearchPayload, ApplyResult } from "@/automation/types";
+import type { JobSearchPayload, ApplyResult, UserProfile } from "@/automation/types";
 import { searchLinkedInJobs } from "@/automation/linkedin/search";
 import { applyToLinkedInJobs } from "@/automation/linkedin/apply";
 
@@ -12,11 +12,11 @@ const connection = {
 
 export const APPLY_QUEUE_NAME = "job-apply";
 
-let _queue: Queue<JobSearchPayload & { jobId: string }> | null = null;
+let _queue: Queue<JobSearchPayload & { jobId: string; userProfile?: UserProfile }> | null = null;
 
 function getQueue() {
   if (!_queue) {
-    _queue = new Queue<JobSearchPayload & { jobId: string }>(
+    _queue = new Queue<JobSearchPayload & { jobId: string; userProfile?: UserProfile }>(
       APPLY_QUEUE_NAME,
       {
         connection,
@@ -39,13 +39,13 @@ export function createApplyWorker(
   onJobComplete?: (jobId: string, results: ApplyResult[]) => void
 ) {
   return new Worker<
-    JobSearchPayload & { jobId: string },
+    JobSearchPayload & { jobId: string; userProfile?: UserProfile },
     { results: ApplyResult[]; note?: string },
     string
   >(
     APPLY_QUEUE_NAME,
-    async (job: Job<JobSearchPayload & { jobId: string }>) => {
-      const { platform, jobTitle, location, filters, maxApplications } =
+    async (job: Job<JobSearchPayload & { jobId: string; userProfile?: UserProfile }>) => {
+      const { platform, jobTitle, location, filters, maxApplications, userProfile } =
         job.data;
 
       if (platform !== "linkedin") {
@@ -74,6 +74,7 @@ export function createApplyWorker(
         headless,
         storageStatePath: sessionPath,
         phone: process.env.LINKEDIN_PHONE,
+        userProfile: userProfile as UserProfile | undefined,
       });
 
       onJobComplete?.(job.data.jobId, results);

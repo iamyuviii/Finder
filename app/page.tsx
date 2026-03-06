@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { Search, Zap, Loader2, Briefcase, User, Save, Trash2, Plus } from "lucide-react";
 import type { SearchProfile } from "@/automation/types";
+import UserProfileForm, { loadUserProfile } from "./components/UserProfileForm";
 
 const DATE_OPTIONS = [
   { value: "past_24_hours", label: "Past 24 hours" },
@@ -257,6 +258,7 @@ export default function Home() {
           remote: remote.length ? remote : undefined,
           easyApplyOnly,
           maxApplications: maxResults,
+          userProfile: loadUserProfile(),
         }),
       });
       const data = await res.json();
@@ -282,6 +284,9 @@ export default function Home() {
       </header>
 
       <main className="max-w-4xl mx-auto px-6 py-10">
+        {/* ── User Profile for AI form filling ── */}
+        <UserProfileForm />
+
         {/* ── Profile selector ── */}
         <section className="mb-8">
           <div className="flex items-center justify-between mb-3">

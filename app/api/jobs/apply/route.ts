@@ -34,6 +34,7 @@ const ApplySchema = z.object({
     .optional(),
   easyApplyOnly: z.boolean().optional(),
   maxApplications: z.coerce.number().min(1).max(50).optional(),
+  userProfile: z.record(z.any()).optional(),
 });
 
 export async function POST(req: NextRequest) {
@@ -62,6 +63,7 @@ export async function POST(req: NextRequest) {
           easyApplyOnly: parsed.data.easyApplyOnly,
         },
         maxApplications: parsed.data.maxApplications ?? 25,
+        userProfile: parsed.data.userProfile,
         jobId,
       },
       { jobId }

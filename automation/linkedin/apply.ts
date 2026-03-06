@@ -6,7 +6,8 @@
 import { chromium, type Page, type Locator } from "@playwright/test";
 import { existsSync, mkdirSync } from "fs";
 import { resolve } from "path";
-import type { ApplyResult, JobListing } from "../types";
+import type { ApplyResult, JobListing, UserProfile } from "../types";
+import { getFieldAnswer, pickBestOption, type FormFieldContext } from "@/lib/gemini";
 
 const DEBUG_DIR = resolve(process.cwd(), ".apply-debug");
 
@@ -17,6 +18,8 @@ export interface ApplyOptions {
   storageStatePath?: string;
   /** Phone number for applications (required by many forms) */
   phone?: string;
+  /** Pre-filled user profile for AI-powered form filling */
+  userProfile?: UserProfile;
   /** Called after each application attempt */
   onProgress?: (result: ApplyResult) => void;
 }
@@ -141,6 +144,58 @@ async function isAlreadyApplied(page: Page): Promise<boolean> {
     markers.map((m) => m.isVisible({ timeout: 300 }).catch(() => false))
   );
   return results.some(Boolean);
+}
+
+/**
+ * Check if the job description or page contains "unpaid" keyword.
+ * Immediately returns true for unpaid internships so they can be skipped.
+ */
+async function isUnpaidJob(page: Page): Promise<boolean> {
+  try {
+    return await page.evaluate(() => {
+      // Check in the job detail area and the full page text
+      const selectors = [
+        '.jobs-description__content',
+        '.jobs-description-content__text',
+        '.jobs-box__html-content',
+        '.job-details-segment-description',
+        '.jobs-unified-description__content',
+        'article',
+      ];
+      for (const sel of selectors) {
+        const el = document.querySelector(sel);
+        if (el) {
+          const text = (el.textContent || "").toLowerCase();
+          if (/\bunpaid\b/.test(text)) return true;
+        }
+      }
+      // Fallback: check the entire main content area
+      const mainText = (document.querySelector('main')?.textContent || "").toLowerCase();
+      return /\bunpaid\b/.test(mainText);
+    });
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Check for "unpaid" text inside the apply form itself (e.g. in question labels).
+ */
+async function isUnpaidInForm(page: Page): Promise<boolean> {
+  try {
+    return await page.evaluate(() => {
+      const formAreas = document.querySelectorAll(
+        '.jobs-easy-apply-content, .artdeco-modal__content, div[role="dialog"], main'
+      );
+      for (const area of Array.from(formAreas)) {
+        const text = (area.textContent || "").toLowerCase();
+        if (/\bunpaid\b/.test(text)) return true;
+      }
+      return false;
+    });
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -281,63 +336,106 @@ async function clickEasyApply(page: Page): Promise<boolean> {
 }
 
 /**
- * Wait for the Easy Apply modal/dialog to appear after clicking the button.
- * Returns true if the modal was detected.
+ * Wait for the Easy Apply form to be ready.
+ * Handles BOTH modal dialogs AND full-page SDUI navigation.
+ * LinkedIn 2025-2026 primarily uses full-page navigation to /apply/ URLs.
  */
-async function waitForApplyModal(page: Page): Promise<boolean> {
-  // Race all modal detection strategies simultaneously
+async function waitForApplyForm(page: Page): Promise<boolean> {
+  // First ensure any pending navigation has completed
+  await page.waitForLoadState('domcontentloaded').catch(() => {});
+
+  // Check if we already navigated to the full-page apply form
+  if (/\/apply\//i.test(page.url())) {
+    log("form", `Full-page apply mode detected: ${page.url().substring(0, 80)}`);
+    // Wait for page to be fully interactive
+    await page.waitForLoadState('networkidle').catch(() => {});
+    // Wait for actual form elements to appear
+    const hasForm = await page.locator(
+      'button:has-text("Next"), button:has-text("Submit"), button:has-text("Review"), input, select, textarea'
+    ).first().waitFor({ state: 'visible', timeout: 10000 }).then(() => true).catch(() => false);
+    if (hasForm) {
+      log("form", "Full-page form elements detected");
+      return true;
+    }
+    // Even without form elements yet, the page is in apply mode
+    log("form", "Full-page apply URL active, proceeding");
+    return true;
+  }
+
+  // Race: navigation to /apply/ page  OR  modal appearing on current page
+  const TIMEOUT = 12000;
   const modalSelectors = [
     '.jobs-easy-apply-modal',
     '.jobs-easy-apply-content',
     'div[data-test-modal-id="easy-apply-modal"]',
     '[aria-labelledby="jobs-apply-header"]',
-    '.artdeco-modal--layer-default',
     '.artdeco-modal__content',
     'div[role="dialog"]',
     '.artdeco-modal',
     'div[class*="easy-apply"]',
-    'div[class*="artdeco-modal"]',
   ];
 
   const result = await Promise.race([
-    // Role-based dialog detection
-    page.getByRole("dialog").first()
-      .waitFor({ state: "visible", timeout: 6000 })
-      .then(() => "role:dialog")
+    // Full-page navigation detection
+    page.waitForURL(/\/apply\//i, { timeout: TIMEOUT })
+      .then(async () => {
+        await page.waitForLoadState('networkidle').catch(() => {});
+        return "fullpage:navigated";
+      })
       .catch(() => null),
-    // CSS selectors - all racing
+    // Modal dialog detection
+    page.getByRole("dialog").first()
+      .waitFor({ state: "visible", timeout: TIMEOUT })
+      .then(() => "modal:role")
+      .catch(() => null),
     ...modalSelectors.map((sel) =>
-      page.waitForSelector(sel, { timeout: 6000 }).then(() => sel).catch(() => null)
+      page.waitForSelector(sel, { timeout: TIMEOUT }).then(() => `modal:${sel}`).catch(() => null)
     ),
-    // URL-based detection
-    new Promise<string | null>((resolve) => {
-      const check = () => {
-        if (/\/easy-apply\/|\/apply\//i.test(page.url())) {
-          resolve(`url:${page.url().substring(0, 60)}`);
-        }
-      };
-      check();
-      const interval = setInterval(check, 300);
-      setTimeout(() => { clearInterval(interval); resolve(null); }, 6000);
-    }),
     // Absolute fallback
-    new Promise<null>((r) => setTimeout(() => r(null), 6500)),
+    new Promise<null>((r) => setTimeout(() => r(null), TIMEOUT + 500)),
   ]);
 
   if (result) {
-    log("modal", `Modal detected: ${result}`);
+    log("form", `Apply form detected: ${result}`);
+    // If full-page, give React/JS time to render form elements
+    if (result.startsWith("fullpage:")) {
+      await page.waitForTimeout(1000);
+    }
     return true;
   }
 
-  log("modal", "Modal NOT detected after clicking Easy Apply");
-  await debugScreenshot(page, "modal-not-found");
+  // Last resort: check if any Next/Submit buttons are visible (form exists but no known container)
+  const hasButtons = await page.locator(
+    'button:has-text("Next"), button:has-text("Submit"), button:has-text("Review"), button:has-text("Continue")'
+  ).first().isVisible({ timeout: 3000 }).catch(() => false);
+  if (hasButtons) {
+    log("form", "Form detected via button presence (no modal/nav detected)");
+    return true;
+  }
+
+  log("form", "Form NOT detected after clicking Easy Apply");
+  await debugScreenshot(page, "form-not-found");
   return false;
 }
 
 /**
- * Dismiss / close the apply modal so the next job isn't blocked.
+ * Dismiss / close the apply form so the next job isn't blocked.
+ * Handles both modal dialogs and full-page SDUI navigation.
  */
 async function dismissApplyModal(page: Page) {
+  // Full-page mode: navigate back to the job listing
+  if (/\/apply\//i.test(page.url())) {
+    try {
+      // Strip /apply/... from the URL to get back to the job page
+      const jobUrl = page.url().replace(/\/apply\/.*$/, '/');
+      await page.goto(jobUrl, { waitUntil: 'domcontentloaded', timeout: 10000 });
+    } catch {
+      await page.goBack({ timeout: 10000 }).catch(() => {});
+    }
+    return;
+  }
+
+  // Modal mode: close the dialog
   const closeSelectors = [
     'button[aria-label="Dismiss"]',
     'button[aria-label="Close"]',
@@ -359,32 +457,153 @@ async function dismissApplyModal(page: Page) {
   const discardBtn = page.locator(
     'button:has-text("Discard"), button[data-control-name="discard_application_confirm_btn"]'
   ).first();
-  if (await discardBtn.isVisible({ timeout: 1000 }).catch(() => false)) {
+  if (await discardBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
     await discardBtn.click({ timeout: 1000 }).catch(() => {});
   }
 }
 
+/** Extract the visible label text for a form field via its associated <label> or aria-label. */
+async function getFieldLabel(page: Page, el: Locator): Promise<string> {
+  try {
+    const ariaLabel = await el.getAttribute("aria-label") || "";
+    if (ariaLabel.trim()) return ariaLabel.trim();
+    const id = await el.getAttribute("id") || "";
+    if (id) {
+      const labelEl = page.locator(`label[for="${id}"]`).first();
+      if (await labelEl.isVisible({ timeout: 200 }).catch(() => false)) {
+        const text = await labelEl.textContent();
+        if (text?.trim()) return text.trim();
+      }
+    }
+    // Walk upward to find the closest label or legend
+    const parentLabel = await el.evaluate((node) => {
+      let cur = node.parentElement;
+      for (let depth = 0; cur && depth < 5; depth++, cur = cur.parentElement) {
+        const lbl = cur.querySelector("label, legend, .fb-dash-form-element__label");
+        if (lbl?.textContent?.trim()) return lbl.textContent.trim();
+      }
+      return "";
+    });
+    if (parentLabel) return parentLabel;
+    return await el.getAttribute("placeholder") || "";
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Match common EEO / legal dropdown questions to the correct option index.
+ * Returns the index into realOptions, or null if no match.
+ */
+function matchEEODropdown(labelLower: string, options: string[]): number | null {
+  const optsLower = options.map((o) => o.toLowerCase());
+
+  // Race / Ethnicity → Asian
+  if (/race|ethnic/i.test(labelLower)) {
+    const idx = optsLower.findIndex((o) => /\basian\b/.test(o));
+    if (idx >= 0) return idx;
+  }
+  // Disability → No / I don't have a disability
+  if (/disabilit/i.test(labelLower)) {
+    const idx = optsLower.findIndex((o) => /\bno\b|don.?t have|no.?disabilit|without/i.test(o));
+    if (idx >= 0) return idx;
+  }
+  // Veteran → No / I am not a veteran
+  if (/veteran|vet\b/i.test(labelLower)) {
+    const idx = optsLower.findIndex((o) => /\bnot\b|\bno\b|am not|don.?t/i.test(o));
+    if (idx >= 0) return idx;
+  }
+  // Sponsorship → No
+  if (/sponsor/i.test(labelLower)) {
+    const idx = optsLower.findIndex((o) => /^\s*no\s*$/i.test(o));
+    if (idx >= 0) return idx;
+  }
+  // Gender → prefer not to say (safe default)
+  if (/gender|sex\b/i.test(labelLower)) {
+    const idx = optsLower.findIndex((o) => /prefer not|decline|don.?t wish/i.test(o));
+    if (idx >= 0) return idx;
+  }
+  return null;
+}
+
+/**
+ * Match common EEO / legal radio questions to the correct option index.
+ * Returns the index into radioLabels, or null if no match.
+ */
+function matchEEORadio(questionLower: string, labels: string[]): number | null {
+  const labelsLower = labels.map((l) => l.toLowerCase());
+
+  // Sponsorship → No
+  if (/sponsor/i.test(questionLower)) {
+    const idx = labelsLower.findIndex((l) => /^\s*no\s*$/i.test(l));
+    if (idx >= 0) return idx;
+  }
+  // Disability → No
+  if (/disabilit/i.test(questionLower)) {
+    const idx = labelsLower.findIndex((l) => /\bno\b|don.?t have|no.?disabilit|without/i.test(l));
+    if (idx >= 0) return idx;
+  }
+  // Veteran → No / I am not
+  if (/veteran|vet\b/i.test(questionLower)) {
+    const idx = labelsLower.findIndex((l) => /\bnot\b|\bno\b|am not|i.?m not/i.test(l));
+    if (idx >= 0) return idx;
+  }
+  // Race / Ethnicity → Asian
+  if (/race|ethnic/i.test(questionLower)) {
+    const idx = labelsLower.findIndex((l) => /\basian\b/.test(l));
+    if (idx >= 0) return idx;
+  }
+  // Gender → prefer not to say
+  if (/gender|sex\b/i.test(questionLower)) {
+    const idx = labelsLower.findIndex((l) => /prefer not|decline|don.?t wish/i.test(l));
+    if (idx >= 0) return idx;
+  }
+  return null;
+}
+
 /**
  * Fill all visible form fields in the current Easy Apply step.
- * Handles: text inputs, phone, select dropdowns, radio buttons, textareas.
+ * Uses AI when a user profile is provided to intelligently answer any question.
+ * Falls back to heuristic defaults when no profile or AI fails.
+ * Works in both modal and full-page SDUI apply modes via dynamic container detection.
  */
-async function fillFormFields(page: Page, phone?: string) {
+async function fillFormFields(page: Page, phone?: string, userProfile?: UserProfile) {
+  const useAI = !!userProfile && !!process.env.LITEROUTER_API_KEY;
+
+  // Detect form container: modal dialog OR full-page apply content
+  const isFullPage = /\/apply\//i.test(page.url());
+  const containerCandidates = isFullPage
+    ? ['.jobs-easy-apply-content', '.scaffold-layout__detail', 'main', 'body']
+    : ['.jobs-easy-apply-modal', '.artdeco-modal', 'div[role="dialog"]', '.jobs-easy-apply-content', 'body'];
+
+  let container = 'body';
+  for (const cs of containerCandidates) {
+    if (await page.locator(cs).first().isVisible({ timeout: 300 }).catch(() => false)) {
+      container = cs;
+      break;
+    }
+  }
+  log("fill", `Form container: "${container}" (fullPage=${isFullPage})`);
+
+  // Helper to build scoped selectors
+  const scoped = (...sels: string[]) => sels.map(s => `${container} ${s}`).join(', ');
+
   // --- Phone ---
-  if (phone) {
+  if (phone || userProfile?.phone) {
     const phoneInput = page.locator(
-      'input[type="tel"], input[id*="phone" i], input[name*="phone" i], input[placeholder*="phone" i], input[aria-label*="phone" i]'
+      scoped('input[type="tel"]', 'input[id*="phone" i]', 'input[name*="phone" i]', 'input[placeholder*="phone" i]', 'input[aria-label*="phone" i]')
     ).first();
     if (await phoneInput.isVisible().catch(() => false)) {
       const val = await phoneInput.inputValue().catch(() => "");
       if (!val?.trim()) {
-        await phoneInput.fill(phone);
+        await phoneInput.fill(phone || userProfile?.phone || "");
       }
     }
   }
 
-  // --- Empty required text / number inputs ---
+  // --- Empty required text / number / email inputs ---
   const textInputs = page.locator(
-    '.jobs-easy-apply-modal input[type="text"], .jobs-easy-apply-modal input[type="number"], .jobs-easy-apply-modal input[type="email"], .artdeco-modal input[type="text"], .artdeco-modal input[type="number"], div[role="dialog"] input[type="text"], div[role="dialog"] input[type="number"]'
+    scoped('input[type="text"]', 'input[type="number"]', 'input[type="email"]')
   );
   const inputCount = await textInputs.count().catch(() => 0);
   for (let i = 0; i < inputCount; i++) {
@@ -394,49 +613,140 @@ async function fillFormFields(page: Page, phone?: string) {
       const val = await input.inputValue();
       if (val?.trim()) continue; // already filled
 
-      // Try to derive a sensible default from the label / placeholder
-      const label = await input.getAttribute("aria-label") || "";
+      const label = await getFieldLabel(page, input);
       const placeholder = await input.getAttribute("placeholder") || "";
       const id = await input.getAttribute("id") || "";
+      const type = await input.getAttribute("type") || "text";
       const hint = `${label} ${placeholder} ${id}`.toLowerCase();
 
+      if (useAI) {
+        // Use Gemini AI to determine the answer
+        const fieldCtx: FormFieldContext = { label, placeholder, fieldType: type, elementId: id };
+        const answer = await getFieldAnswer(userProfile!, fieldCtx);
+        if (answer) {
+          await input.fill(answer);
+          log("ai", `Filled "${label}" with AI answer: "${answer}"`);
+          continue;
+        }
+      }
+
+      // Fallback: heuristic defaults
       if (/city|location/i.test(hint)) {
-        await input.fill(process.env.LINKEDIN_CITY || "New York");
+        // If the question is about preferred/comfortable location, use comfortableLocations
+        if (/prefer|comfortable|relocat|willing|onsite|on.?site|work.*from/i.test(hint) && userProfile?.comfortableLocations?.length) {
+          await input.fill(userProfile.comfortableLocations.join(", "));
+        } else {
+          await input.fill(userProfile?.currentLocation || process.env.LINKEDIN_CITY || "New York");
+        }
+      } else if (/current.?ctc|current.?cost/i.test(hint)) {
+        await input.fill(userProfile?.currentCTC || "0");
+      } else if (/expected.?ctc|expected.?cost/i.test(hint)) {
+        await input.fill(userProfile?.expectedCTC || "0");
+      } else if (/\bctc\b/i.test(hint)) {
+        await input.fill(userProfile?.expectedCTC || userProfile?.currentCTC || "0");
+      } else if (/notice.?period|days.*notice|notice.*days/i.test(hint)) {
+        await input.fill(String(userProfile?.noticePeriodDays ?? 0));
       } else if (/year|experience/i.test(hint)) {
-        await input.fill(process.env.LINKEDIN_YOE || "3");
+        await input.fill(String(userProfile?.yearsOfExperience ?? process.env.LINKEDIN_YOE ?? "3"));
       } else if (/salary|compensation|pay/i.test(hint)) {
-        await input.fill("0"); // Prefer not to disclose
+        await input.fill(userProfile?.expectedSalary || "0");
       } else if (/gpa|score/i.test(hint)) {
-        await input.fill(process.env.LINKEDIN_GPA || "3.5");
-      } else if (/linkedin|url|portfolio|website|github/i.test(hint)) {
-        await input.fill(process.env.LINKEDIN_URL || "");
+        await input.fill(userProfile?.education?.gpa || process.env.LINKEDIN_GPA || "3.5");
+      } else if (/linkedin/i.test(hint)) {
+        await input.fill(userProfile?.linkedinUrl || process.env.LINKEDIN_URL || "");
+      } else if (/github/i.test(hint)) {
+        await input.fill(userProfile?.githubUrl || "");
+      } else if (/portfolio|website/i.test(hint)) {
+        await input.fill(userProfile?.portfolioUrl || userProfile?.websiteUrl || "");
+      } else if (/sponsor/i.test(hint)) {
+        await input.fill("No");
+      } else if (/race|ethnic/i.test(hint)) {
+        await input.fill("Asian");
+      } else if (/disabilit/i.test(hint)) {
+        await input.fill("No");
+      } else if (/veteran|vet\b/i.test(hint)) {
+        await input.fill("No");
+      } else if (/current.?company|company.?name|employer/i.test(hint) && userProfile?.experience?.length) {
+        await input.fill(userProfile.experience[0].company);
+      } else if (/current.?role|current.?title|job.?title|designation/i.test(hint) && userProfile?.experience?.length) {
+        await input.fill(userProfile.experience[0].role);
       }
     } catch {
       continue;
     }
   }
 
-  // --- Select / dropdown fields – pick first non-placeholder option ---
-  const selects = page.locator(
-    '.jobs-easy-apply-modal select, .artdeco-modal select, div[role="dialog"] select'
-  );
+  // --- Select / dropdown fields ---
+  const selects = page.locator(scoped('select'));
   const selCount = await selects.count().catch(() => 0);
   for (let i = 0; i < selCount; i++) {
     try {
       const sel = selects.nth(i);
       if (!(await sel.isVisible())) continue;
-      const current = await sel.inputValue().catch(() => "");
-      if (current?.trim()) continue; // already has a value
-      // Pick the first option that isn't empty / "Select an option"
+
+      // Check if a real (non-placeholder) option is already selected
+      const selectedText = await sel.evaluate((el: HTMLSelectElement) => {
+        return el.options[el.selectedIndex]?.text?.trim() || "";
+      }).catch(() => "");
+      const isPlaceholder = !selectedText || /^select/i.test(selectedText);
+      if (!isPlaceholder) continue; // already has a real value
+
       const options = await sel.locator("option").allTextContents();
-      const firstReal = options.findIndex(
-        (o) => o.trim() && !/select/i.test(o)
-      );
+      const realOptions = options.filter((o) => o.trim() && !/select/i.test(o));
+
+      if (useAI && realOptions.length > 0) {
+        const label = await getFieldLabel(page, sel);
+        const bestIdx = await pickBestOption(userProfile!, label, realOptions);
+        // Map back to the full option list to get the value
+        const actualIdx = options.findIndex((o) => o.trim() === realOptions[bestIdx]?.trim());
+        if (actualIdx >= 0) {
+          const optVal = await sel.locator("option").nth(actualIdx).getAttribute("value");
+          if (optVal) {
+            await sel.selectOption(optVal);
+            log("ai", `Selected "${realOptions[bestIdx]}" for "${label}"`);
+            continue;
+          }
+        }
+      }
+
+      // Fallback: try to match comfortable locations, then pick first real option
+      const label = await getFieldLabel(page, sel);
+      const labelLower = label.toLowerCase();
+      if (/location|city|relocat|onsite|on.?site|available.*work/i.test(labelLower) && userProfile?.comfortableLocations?.length) {
+        // Try to match one of user's comfortable locations to an option
+        const matchIdx = realOptions.findIndex((opt) =>
+          userProfile.comfortableLocations.some((loc) =>
+            opt.toLowerCase().includes(loc.toLowerCase()) || loc.toLowerCase().includes(opt.toLowerCase())
+          )
+        );
+        if (matchIdx >= 0) {
+          const actualIdx = options.findIndex((o) => o.trim() === realOptions[matchIdx]?.trim());
+          if (actualIdx >= 0) {
+            const optVal = await sel.locator("option").nth(actualIdx).getAttribute("value");
+            if (optVal) {
+              await sel.selectOption(optVal);
+              log("fill", `Location match: selected "${realOptions[matchIdx]}" for "${label}"`);
+              continue;
+            }
+          }
+        }
+      }
+      // Heuristic: match common EEO / legal questions to known answers
+      const eeoMatch = matchEEODropdown(labelLower, realOptions);
+      if (eeoMatch !== null) {
+        const actualIdx = options.findIndex((o) => o.trim() === realOptions[eeoMatch]?.trim());
+        if (actualIdx >= 0) {
+          const optVal = await sel.locator("option").nth(actualIdx).getAttribute("value");
+          if (optVal) {
+            await sel.selectOption(optVal);
+            log("fill", `EEO match: selected "${realOptions[eeoMatch]}" for "${label}"`);
+            continue;
+          }
+        }
+      }
+      const firstReal = options.findIndex((o) => o.trim() && !/select/i.test(o));
       if (firstReal >= 0) {
-        const optVal = await sel
-          .locator("option")
-          .nth(firstReal)
-          .getAttribute("value");
+        const optVal = await sel.locator("option").nth(firstReal).getAttribute("value");
         if (optVal) await sel.selectOption(optVal);
       }
     } catch {
@@ -444,10 +754,75 @@ async function fillFormFields(page: Page, phone?: string) {
     }
   }
 
-  // --- Radio buttons – click the first unchecked radio group ---
-  const radioGroups = page.locator(
-    '.jobs-easy-apply-modal fieldset, .artdeco-modal fieldset, div[role="dialog"] fieldset'
-  );
+  // --- LinkedIn SDUI custom dropdowns (non-native <select>) ---
+  // These render as <select> elements that are visually styled but also sometimes
+  // as custom div-based dropdowns. We also need to handle native selects that
+  // still show "Select an option" because the earlier block may not have matched options
+  // when Gemini was unavailable. Re-scan all selects and force-pick first real option.
+  const allSelects = page.locator(scoped('select'));
+  const allSelCount = await allSelects.count().catch(() => 0);
+  for (let i = 0; i < allSelCount; i++) {
+    try {
+      const sel = allSelects.nth(i);
+      if (!(await sel.isVisible())) continue;
+      // Check if current value is the placeholder
+      const currentVal = await sel.inputValue().catch(() => "");
+      const currentText = await sel.evaluate((el: HTMLSelectElement) => {
+        return el.options[el.selectedIndex]?.text || "";
+      }).catch(() => "");
+      const isPlaceholder = !currentVal?.trim() || /select/i.test(currentText);
+      if (!isPlaceholder) continue; // already filled
+
+      // Get all options
+      const options = await sel.locator("option").allTextContents();
+      const realOptions = options.filter((o) => o.trim() && !/select/i.test(o));
+      if (realOptions.length === 0) continue;
+
+      // With AI
+      if (useAI && realOptions.length > 0) {
+        const label = await getFieldLabel(page, sel);
+        const bestIdx = await pickBestOption(userProfile!, label, realOptions);
+        const actualIdx = options.findIndex((o) => o.trim() === realOptions[bestIdx]?.trim());
+        if (actualIdx >= 0) {
+          const optVal = await sel.locator("option").nth(actualIdx).getAttribute("value");
+          if (optVal) {
+            await sel.selectOption(optVal);
+            log("ai", `Re-fill: selected "${realOptions[bestIdx]}" for dropdown`);
+            continue;
+          }
+        }
+      }
+
+      // Heuristic: EEO / legal questions
+      const label2 = await getFieldLabel(page, sel);
+      const eeoMatch = matchEEODropdown(label2.toLowerCase(), realOptions);
+      if (eeoMatch !== null) {
+        const actualIdx = options.findIndex((o) => o.trim() === realOptions[eeoMatch]?.trim());
+        if (actualIdx >= 0) {
+          const optVal = await sel.locator("option").nth(actualIdx).getAttribute("value");
+          if (optVal) {
+            await sel.selectOption(optVal);
+            log("fill", `EEO re-fill: selected "${realOptions[eeoMatch]}" for dropdown`);
+            continue;
+          }
+        }
+      }
+      // Fallback: pick first real option
+      const firstReal = options.findIndex((o) => o.trim() && !/select/i.test(o));
+      if (firstReal >= 0) {
+        const optVal = await sel.locator("option").nth(firstReal).getAttribute("value");
+        if (optVal) {
+          await sel.selectOption(optVal);
+          log("fill", `Fallback: selected first option for dropdown`);
+        }
+      }
+    } catch {
+      continue;
+    }
+  }
+
+  // --- Radio buttons ---
+  const radioGroups = page.locator(scoped('fieldset'));
   const rgCount = await radioGroups.count().catch(() => 0);
   for (let i = 0; i < rgCount; i++) {
     try {
@@ -458,7 +833,44 @@ async function fillFormFields(page: Page, phone?: string) {
         els.some((e) => e.checked)
       );
       if (checked) continue; // already answered
-      // Check the first radio (usually "Yes" for boolean questions)
+
+      if (useAI) {
+        const radioLabels = await radios.evaluateAll((els: HTMLInputElement[]) =>
+          els.map((e) => {
+            const lbl = e.labels?.[0]?.textContent?.trim() || e.parentElement?.textContent?.trim() || e.value;
+            return lbl;
+          })
+        );
+        const questionLabel = await getFieldLabel(page, group);
+        if (radioLabels.length > 0) {
+          const bestIdx = await pickBestOption(userProfile!, questionLabel, radioLabels);
+          const target = radios.nth(bestIdx);
+          if (await target.isVisible().catch(() => false)) {
+            await target.check({ force: true });
+            log("ai", `Selected radio "${radioLabels[bestIdx]}" for "${questionLabel}"`);
+            continue;
+          }
+        }
+      }
+
+      // Heuristic: EEO / legal radio questions
+      const radioLabels2 = await radios.evaluateAll((els: HTMLInputElement[]) =>
+        els.map((e) => {
+          const lbl = e.labels?.[0]?.textContent?.trim() || e.parentElement?.textContent?.trim() || e.value;
+          return lbl;
+        })
+      );
+      const questionLabel2 = await getFieldLabel(page, group);
+      const eeoRadio = matchEEORadio(questionLabel2.toLowerCase(), radioLabels2);
+      if (eeoRadio !== null) {
+        const target = radios.nth(eeoRadio);
+        if (await target.isVisible().catch(() => false)) {
+          await target.check({ force: true });
+          log("fill", `EEO radio: selected "${radioLabels2[eeoRadio]}" for "${questionLabel2}"`);
+          continue;
+        }
+      }
+      // Fallback: check the first radio
       const first = radios.first();
       if (await first.isVisible().catch(() => false)) {
         await first.check({ force: true });
@@ -468,10 +880,8 @@ async function fillFormFields(page: Page, phone?: string) {
     }
   }
 
-  // --- Textareas – fill with a minimal answer if empty ---
-  const textareas = page.locator(
-    '.jobs-easy-apply-modal textarea, .artdeco-modal textarea, div[role="dialog"] textarea'
-  );
+  // --- Textareas ---
+  const textareas = page.locator(scoped('textarea'));
   const taCount = await textareas.count().catch(() => 0);
   for (let i = 0; i < taCount; i++) {
     try {
@@ -479,9 +889,25 @@ async function fillFormFields(page: Page, phone?: string) {
       if (!(await ta.isVisible())) continue;
       const val = await ta.inputValue();
       if (val?.trim()) continue;
+
+      if (useAI) {
+        const label = await getFieldLabel(page, ta);
+        const placeholder = await ta.getAttribute("placeholder") || "";
+        const id = await ta.getAttribute("id") || "";
+        const fieldCtx: FormFieldContext = { label, placeholder, fieldType: "textarea", elementId: id };
+        const answer = await getFieldAnswer(userProfile!, fieldCtx);
+        if (answer) {
+          await ta.fill(answer);
+          log("ai", `Filled textarea "${label}" with AI answer`);
+          continue;
+        }
+      }
+
+      // Fallback
       await ta.fill(
+        userProfile?.coverNote ||
         process.env.LINKEDIN_COVER_NOTE ||
-          "I am excited about this opportunity and believe my skills and experience make me a strong fit for this role."
+        "I am excited about this opportunity and believe my skills and experience make me a strong fit for this role."
       );
     } catch {
       continue;
@@ -489,9 +915,7 @@ async function fillFormFields(page: Page, phone?: string) {
   }
 
   // --- Checkboxes (e.g. "I agree to the terms") – check if unchecked ---
-  const checkboxes = page.locator(
-    '.jobs-easy-apply-modal input[type="checkbox"], .artdeco-modal input[type="checkbox"], div[role="dialog"] input[type="checkbox"]'
-  );
+  const checkboxes = page.locator(scoped('input[type="checkbox"]'));
   const cbCount = await checkboxes.count().catch(() => 0);
   for (let i = 0; i < cbCount; i++) {
     try {
@@ -505,6 +929,40 @@ async function fillFormFields(page: Page, phone?: string) {
   }
 }
 
+/**
+ * Count visible validation error messages on the current form step.
+ * LinkedIn shows "Please enter a valid answer" next to unfilled required fields.
+ */
+async function countValidationErrors(page: Page): Promise<number> {
+  try {
+    return await page.evaluate(() => {
+      // LinkedIn validation error patterns
+      const errorSelectors = [
+        '[data-test-form-element-error-message]',
+        '.artdeco-inline-feedback--error',
+        '.fb-dash-form-element__error-field',
+        '.artdeco-text-input--error',
+      ];
+      let count = 0;
+      for (const sel of errorSelectors) {
+        const els = document.querySelectorAll(sel);
+        for (const el of els) {
+          if ((el as HTMLElement).offsetParent !== null) count++;
+        }
+      }
+      // Also check for "Please enter a valid answer" text
+      if (count === 0) {
+        const allText = document.body.innerText || "";
+        const matches = allText.match(/please enter a valid answer/gi);
+        if (matches) count = matches.length;
+      }
+      return count;
+    });
+  } catch {
+    return 0;
+  }
+}
+
 /** Try to click a button matching one of the selectors. Returns true on success. */
 async function tryClickButton(
   page: Page,
@@ -514,7 +972,7 @@ async function tryClickButton(
   for (const sel of selectors) {
     try {
       const btn = page.locator(sel).first();
-      if (!(await btn.isVisible({ timeout: 500 }).catch(() => false))) continue;
+      if (!(await btn.isVisible({ timeout: 800 }).catch(() => false))) continue;
       // Ensure the button is enabled (scroll it into view first)
       await btn.scrollIntoViewIfNeeded().catch(() => {});
       const disabled = await btn.isDisabled().catch(() => true);
@@ -542,7 +1000,7 @@ async function tryClickButton(
 export async function applyToLinkedInJobs(
   options: ApplyOptions
 ): Promise<ApplyResult[]> {
-  const { jobs, headless = true, storageStatePath, phone, onProgress } = options;
+  const { jobs, headless = true, storageStatePath, phone, userProfile, onProgress } = options;
 
   const sessionPath = storageStatePath
     ? resolve(process.cwd(), storageStatePath)
@@ -586,7 +1044,16 @@ export async function applyToLinkedInJobs(
         await waitForJobDetail(page);
         await dismissOverlays(page);
 
-        // 2. Check if already applied
+        // 2. Check for unpaid internship in JD
+        if (await isUnpaidJob(page)) {
+          result.error = "Unpaid internship – skipped";
+          log(job.id, "Detected UNPAID in job description – skipping");
+          results.push(result);
+          onProgress?.(result);
+          continue;
+        }
+
+        // 3. Check if already applied
         if (await isAlreadyApplied(page)) {
           result.error = "Already applied";
           log(job.id, "Already applied – skipping");
@@ -613,11 +1080,12 @@ export async function applyToLinkedInJobs(
           }
         }
 
-        // 4. Wait for the modal to actually appear
-        const modalVisible = await waitForApplyModal(page);
-        if (!modalVisible) {
-          result.error = "Apply modal did not appear after clicking Easy Apply";
-          log(job.id, "Modal did not appear");
+        // 4. Wait for the form to be ready (modal OR full-page SDUI)
+        const formReady = await waitForApplyForm(page);
+        if (!formReady) {
+          result.error = "Apply form did not appear after clicking Easy Apply";
+          log(job.id, "Form did not appear");
+          await debugScreenshot(page, `form-fail-${job.id}`);
           await dismissApplyModal(page);
           results.push(result);
           onProgress?.(result);
@@ -626,7 +1094,7 @@ export async function applyToLinkedInJobs(
 
         // 5. Step through the multi-page form
         let submitted = false;
-        const maxSteps = 12;
+        const maxSteps = 15;
 
         const submitSelectors = [
           'button[aria-label="Submit application"]',
@@ -646,23 +1114,74 @@ export async function applyToLinkedInJobs(
         ];
 
         for (let step = 0; step < maxSteps; step++) {
-          await page.waitForTimeout(400);
+          // Wait for the step content to render (DOM stability)
+          await page.waitForLoadState('domcontentloaded').catch(() => {});
+          await page.waitForTimeout(800);
 
-          // Try to fill all form fields on this step
-          await fillFormFields(page, phone || process.env.LINKEDIN_PHONE);
-          await page.waitForTimeout(200);
+          // Scroll down inside the form to reveal any lazy-loaded fields
+          await page.evaluate(() => {
+            const scrollable = document.querySelector(
+              '.jobs-easy-apply-content, .artdeco-modal__content, div[role="dialog"], main'
+            );
+            if (scrollable) scrollable.scrollTop = scrollable.scrollHeight;
+          }).catch(() => {});
+          await page.waitForTimeout(300);
+          await page.evaluate(() => {
+            const scrollable = document.querySelector(
+              '.jobs-easy-apply-content, .artdeco-modal__content, div[role="dialog"], main'
+            );
+            if (scrollable) scrollable.scrollTop = 0;
+          }).catch(() => {});
+
+          // Fill all form fields on this step
+          await fillFormFields(page, phone || process.env.LINKEDIN_PHONE, userProfile);
+          await page.waitForTimeout(500);
+
+          // Check for "unpaid" keyword in form content
+          if (await isUnpaidInForm(page)) {
+            log(job.id, "Detected UNPAID in application form – aborting");
+            result.error = "Unpaid internship – skipped";
+            await dismissApplyModal(page);
+            break;
+          }
 
           // Check for submit button first
           if (await tryClickButton(page, submitSelectors, "submit")) {
-            submitted = true;
-            await page.waitForTimeout(1500);
+            // After clicking submit, check if validation errors appeared
+            await page.waitForTimeout(1000);
+            const postSubmitErrors = await countValidationErrors(page);
+            if (postSubmitErrors > 0) {
+              log(job.id, `Submit clicked but ${postSubmitErrors} validation errors — form not accepted`);
+              // Try filling once more, then give up if errors persist
+              await fillFormFields(page, phone || process.env.LINKEDIN_PHONE, userProfile);
+              await page.waitForTimeout(500);
+              const stillErrors = await countValidationErrors(page);
+              if (stillErrors > 0) {
+                log(job.id, `Still ${stillErrors} validation errors after re-fill, skipping job`);
+                await debugScreenshot(page, `validation-fail-${job.id}`);
+                break;
+              }
+              // Errors cleared, try submit again
+              if (await tryClickButton(page, submitSelectors, "submit-retry")) {
+                await page.waitForTimeout(1000);
+                if (await countValidationErrors(page) === 0) {
+                  submitted = true;
+                }
+              }
+              if (!submitted) break;
+            } else {
+              submitted = true;
+            }
 
-            // Some forms show a final confirmation – check for "Done" button
-            const doneBtn = page.locator(
-              'button:has-text("Done"), button[aria-label="Done"]'
-            ).first();
-            if (await doneBtn.isVisible({ timeout: 1500 }).catch(() => false)) {
-              await doneBtn.click().catch(() => {});
+            if (submitted) {
+              await page.waitForTimeout(1000);
+              // Some forms show a final confirmation – check for "Done" button
+              const doneBtn = page.locator(
+                'button:has-text("Done"), button[aria-label="Done"]'
+              ).first();
+              if (await doneBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
+                await doneBtn.click().catch(() => {});
+              }
             }
             break;
           }
@@ -670,32 +1189,57 @@ export async function applyToLinkedInJobs(
           // Otherwise click Next / Review
           const clickedNext = await tryClickButton(page, nextSelectors, "next");
           if (!clickedNext) {
-            // Buttons may be disabled because required fields are missing.
-            // Try filling again (some fields appear after interaction) then retry.
-            await fillFormFields(page, phone || process.env.LINKEDIN_PHONE);
-            await page.waitForTimeout(300);
-            const retry = await tryClickButton(page, [...submitSelectors, ...nextSelectors], "retry");
-            if (!retry) {
-              log(job.id, `Stuck at step ${step + 1} – no clickable button`);
-              break;
-            }
-            if (submitSelectors.some((s) =>
-              page.locator(s).first().isVisible({ timeout: 500 }).catch(() => false)
-            )) {
-              submitted = true;
-              await page.waitForTimeout(1500);
-              break;
+            // Check if required fields are still empty (validation errors visible)
+            const errorCount = await countValidationErrors(page);
+            if (errorCount > 0) {
+              log(job.id, `Step ${step + 1}: ${errorCount} validation errors, fields incomplete — cannot proceed`);
+              // Try ONE more fill attempt
+              await fillFormFields(page, phone || process.env.LINKEDIN_PHONE, userProfile);
+              await page.waitForTimeout(500);
+              const errorsAfterRetry = await countValidationErrors(page);
+              const retryClick = await tryClickButton(page, [...submitSelectors, ...nextSelectors], "retry-after-errors");
+              if (!retryClick || errorsAfterRetry > 0) {
+                log(job.id, `Still ${errorsAfterRetry} errors after retry — skipping this job`);
+                await debugScreenshot(page, `incomplete-${step + 1}-${job.id}`);
+                break;
+              }
+            } else {
+              // No validation errors but button not clickable — legacy retry
+              log(job.id, `Step ${step + 1}: Next button not found or disabled, retrying fill...`);
+              await page.waitForTimeout(500);
+              await fillFormFields(page, phone || process.env.LINKEDIN_PHONE, userProfile);
+              await page.waitForTimeout(500);
+
+              const retry = await tryClickButton(page, [...submitSelectors, ...nextSelectors], "retry");
+              if (!retry) {
+                // Check if submit became visible after retry
+                const submitNow = await page.locator(submitSelectors.join(', ')).first()
+                  .isVisible({ timeout: 1000 }).catch(() => false);
+                if (submitNow) {
+                  await tryClickButton(page, submitSelectors, "submit-late");
+                  submitted = true;
+                  await page.waitForTimeout(2000);
+                  const doneBtn = page.locator('button:has-text("Done"), button[aria-label="Done"]').first();
+                  if (await doneBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
+                    await doneBtn.click().catch(() => {});
+                  }
+                  break;
+                }
+                log(job.id, `Stuck at step ${step + 1} – no clickable button`);
+                await debugScreenshot(page, `stuck-step-${step + 1}-${job.id}`);
+                break;
+              }
             }
           }
 
-          await page.waitForTimeout(400);
+          // Wait for the next step to render before looping
+          await page.waitForTimeout(600);
         }
 
         result.success = submitted;
         if (!submitted) {
           result.error = "Could not complete application flow";
           log(job.id, "Failed to submit");
-          // Clean up: close the modal so next job isn't blocked
           await dismissApplyModal(page);
         } else {
           log(job.id, "Successfully submitted!");
@@ -703,13 +1247,12 @@ export async function applyToLinkedInJobs(
       } catch (err) {
         result.error = err instanceof Error ? err.message : "Unknown error";
         log(job.id, `Error: ${result.error}`);
-        // Attempt to close any open modals
         await dismissApplyModal(page).catch(() => {});
       }
 
       results.push(result);
       onProgress?.(result);
-      await page.waitForTimeout(1000); // Rate limit between applications
+      await page.waitForTimeout(1500); // Rate limit between applications
     }
 
     return results;
