@@ -35,13 +35,15 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "PDF file is required." }, { status: 400 });
     }
 
-    const originalName = safeName(file.name || "resume.pdf");
-    if (!originalName.toLowerCase().endsWith(".pdf")) {
+    const uploadedName = (file.name || "resume.pdf").trim() || "resume.pdf";
+    if (!uploadedName.toLowerCase().endsWith(".pdf")) {
       return NextResponse.json(
         { error: "Only PDF resumes are supported." },
         { status: 400 }
       );
     }
+    const originalName = uploadedName;
+    const safeOriginalName = safeName(uploadedName);
 
     const arr = await file.arrayBuffer();
     const buffer = Buffer.from(arr);
@@ -52,7 +54,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const inferred = inferRoleFromFileName(originalName);
+    const inferred = inferRoleFromFileName(safeOriginalName);
     const role =
       typeof roleRaw === "string" && roleRaw.trim()
         ? sanitizeRole(roleRaw)

@@ -4,8 +4,8 @@
  */
 
 import { chromium, type Page, type Locator } from "@playwright/test";
-import { existsSync, mkdirSync } from "fs";
-import { resolve } from "path";
+import { existsSync, mkdirSync, readFileSync } from "fs";
+import { basename, resolve } from "path";
 import type { ApplyResult, JobListing, RoleResume, UserProfile } from "../types";
 import { getFieldAnswer, pickBestOption, type FormFieldContext } from "@/lib/gemini";
 
@@ -22,12 +22,100 @@ export interface ApplyOptions {
   userProfile?: UserProfile;
   /** Called after each application attempt */
   onProgress?: (result: ApplyResult) => void;
+  /** Keep browser open after run. Useful for debugging test scripts. */
+  keepBrowserOpen?: boolean;
+  /** Keep browser open only when at least one job fails. */
+  keepBrowserOpenOnError?: boolean;
 }
 
 /* ---------- helpers ---------- */
 
 const log = (tag: string, msg: string) =>
   console.log(`[apply][${tag}] ${msg}`);
+
+const HUMANIZE_ACTIONS = process.env.APPLY_HUMANIZE !== "false";
+const HUMAN_SLOW_FACTOR = Math.max(
+  1,
+  Number.parseFloat(process.env.APPLY_HUMAN_SLOW_FACTOR || "1.55") || 1.55
+);
+const STEP_ADVANCE_DELAY_MS = Math.max(
+  0,
+  Number.parseInt(process.env.APPLY_STEP_ADVANCE_DELAY_MS || "8000", 10) || 8000
+);
+const APPLY_PAGE_SETTLE_DELAY_MS = Math.max(
+  0,
+  Number.parseInt(process.env.APPLY_PAGE_SETTLE_DELAY_MS || "1400", 10) || 1400
+);
+const APPLY_PRE_EASY_APPLY_DELAY_MS = Math.max(
+  0,
+  Number.parseInt(process.env.APPLY_PRE_EASY_APPLY_DELAY_MS || "1200", 10) || 1200
+);
+const APPLY_POST_EASY_APPLY_DELAY_MS = Math.max(
+  0,
+  Number.parseInt(process.env.APPLY_POST_EASY_APPLY_DELAY_MS || "1200", 10) || 1200
+);
+const APPLY_STEP_START_DELAY_MS = Math.max(
+  0,
+  Number.parseInt(process.env.APPLY_STEP_START_DELAY_MS || "1000", 10) || 1000
+);
+
+function randomMs(min: number, max: number): number {
+  const scaledMin = Math.max(1, Math.round(min * HUMAN_SLOW_FACTOR));
+  const scaledMax = Math.max(scaledMin, Math.round(max * HUMAN_SLOW_FACTOR));
+  return Math.floor(Math.random() * (scaledMax - scaledMin + 1)) + scaledMin;
+}
+
+async function humanPause(page: Page, min = 90, max = 260) {
+  if (!HUMANIZE_ACTIONS) return;
+  await page.waitForTimeout(randomMs(min, max));
+}
+
+async function deliberateDelay(page: Page, tag: string, ms: number, note: string) {
+  if (ms <= 0) return;
+  log(tag, `${note} (${ms}ms)`);
+  await page.waitForTimeout(ms);
+}
+
+async function humanFillField(page: Page, field: Locator, value: string) {
+  const text = value ?? "";
+  await field.scrollIntoViewIfNeeded().catch(() => {});
+  await field.click({ timeout: 2000 }).catch(() => {});
+  await humanPause(page, 40, 120);
+  await field.fill("");
+  if (text) {
+    try {
+      await field.type(text, { delay: randomMs(18, 52) });
+    } catch {
+      await field.fill(text);
+    }
+  }
+  await humanPause(page, 80, 220);
+}
+
+async function humanSelectOption(page: Page, field: Locator, optionValue: string) {
+  await field.scrollIntoViewIfNeeded().catch(() => {});
+  await humanPause(page, 50, 140);
+  await field.selectOption(optionValue);
+  await humanPause(page, 80, 220);
+}
+
+async function humanCheckOption(page: Page, field: Locator) {
+  await field.scrollIntoViewIfNeeded().catch(() => {});
+  await humanPause(page, 50, 120);
+  await field.check({ force: true });
+  await humanPause(page, 80, 220);
+}
+
+function normalizeFileToken(value: string): string {
+  return value.toLowerCase().replace(/\.pdf$/i, "").replace(/[^a-z0-9]/g, "");
+}
+
+type ResumeStepStatus = {
+  resumeStepDetected: boolean;
+  resumeUploadAttempted: boolean;
+  resumeUploadSucceeded: boolean;
+  resumeMatch: boolean;
+};
 
 /** Save a screenshot for debugging when something fails */
 async function debugScreenshot(page: Page, name: string) {
@@ -228,7 +316,9 @@ async function clickEasyApply(page: Page): Promise<boolean> {
     try {
       if (!(await loc.isVisible({ timeout: 1000 }).catch(() => false))) return false;
       await loc.scrollIntoViewIfNeeded().catch(() => {});
+      await humanPause(page, 120, 280);
       await loc.click({ force: true, timeout: 3000 });
+      await humanPause(page, 140, 300);
       log("click", `Clicked via ${label}`);
       return true;
     } catch (e) {
@@ -570,6 +660,141 @@ function matchEEORadio(questionLower: string, labels: string[]): number | null {
   return null;
 }
 
+async function isResumeStep(page: Page, container: string): Promise<boolean> {
+  const selectors = [
+    `${container} h2:has-text("Resume")`,
+    `${container} h3:has-text("Resume")`,
+    `${container} button:has-text("Upload resume")`,
+    `${container} input[type="file"]`,
+    `${container} label:has-text("Be sure to include an updated resume")`,
+  ];
+  for (const selector of selectors) {
+    if (await page.locator(selector).first().isVisible({ timeout: 200 }).catch(() => false)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function uploadAndVerifyTargetResume(
+  page: Page,
+  container: string,
+  resumePath?: string,
+  resumeFileName?: string
+): Promise<ResumeStepStatus> {
+  const status: ResumeStepStatus = {
+    resumeStepDetected: false,
+    resumeUploadAttempted: false,
+    resumeUploadSucceeded: false,
+    resumeMatch: false,
+  };
+  if (!resumePath || !existsSync(resumePath)) return status;
+
+  status.resumeStepDetected = await isResumeStep(page, container);
+  if (!status.resumeStepDetected) return status;
+
+  const fileInputs = page.locator(`${container} input[type="file"]`);
+  const fileCount = await fileInputs.count().catch(() => 0);
+  if (fileCount === 0) return status;
+
+  const targetFileName = (resumeFileName || basename(resumePath)).trim();
+  const targetToken = normalizeFileToken(targetFileName);
+
+  for (let i = 0; i < fileCount; i++) {
+    const input = fileInputs.nth(i);
+    try {
+      status.resumeUploadAttempted = true;
+      await humanPause(page, 120, 260);
+      await input.setInputFiles({
+        name: targetFileName,
+        mimeType: "application/pdf",
+        buffer: readFileSync(resumePath),
+      });
+      status.resumeUploadSucceeded = true;
+      log("resume", `Uploaded resume file: ${targetFileName}`);
+      break;
+    } catch {
+      continue;
+    }
+  }
+  if (!status.resumeUploadSucceeded) return status;
+
+  // User-requested behavior: do NOT click row/circle after upload.
+  // LinkedIn usually auto-selects the just-uploaded resume.
+  await humanPause(page, 1200, 1900);
+
+  const selectedText = await page.evaluate(() => {
+    const selectedRadio = document.querySelector('input[type="radio"]:checked') as HTMLInputElement | null;
+    if (selectedRadio) {
+      const root = selectedRadio.closest("label, li, div") as HTMLElement | null;
+      return (root?.innerText || selectedRadio.labels?.[0]?.innerText || "").trim();
+    }
+    const checked = document.querySelector('[aria-checked="true"], [aria-selected="true"]') as HTMLElement | null;
+    return (checked?.innerText || "").trim();
+  }).catch(() => "");
+
+  const targetAppearsSelected = await page.evaluate(({ targetStem, containerSel }) => {
+    const token = targetStem.toLowerCase();
+    const root = document.querySelector(containerSel) || document.body;
+    const blocks = Array.from(root.querySelectorAll("label, li, div"));
+    for (const block of blocks) {
+      const el = block as HTMLElement;
+      const text = (el.innerText || "").toLowerCase();
+      if (!text.includes(token)) continue;
+      const hasCheckedRadio = !!el.querySelector('input[type="radio"]:checked');
+      const hasAriaSelected =
+        el.getAttribute("aria-checked") === "true" || el.getAttribute("aria-selected") === "true";
+      const className = (el.className || "").toLowerCase();
+      const looksSelected = /selected|checked|active/.test(className);
+      if (hasCheckedRadio || hasAriaSelected || looksSelected) return true;
+    }
+    return false;
+  }, { targetStem: targetFileName.replace(/\.pdf$/i, ""), containerSel: container }).catch(() => false);
+
+  status.resumeMatch =
+    normalizeFileToken(selectedText).includes(targetToken) ||
+    targetAppearsSelected;
+  return status;
+}
+
+async function pickFirstLocationSuggestion(
+  page: Page,
+  input: Locator,
+  container: string
+): Promise<boolean> {
+  await humanPause(page, 250, 500);
+  const optionSelectors = [
+    `${container} [role="listbox"] [role="option"]`,
+    `${container} [role="option"]`,
+    `${container} li[id*="result"]`,
+    `${container} .artdeco-typeahead__result`,
+    `${container} .basic-typeahead__selectable`,
+  ];
+  const options = page.locator(optionSelectors.join(", "));
+  const first = options.first();
+  if (await first.isVisible({ timeout: 1200 }).catch(() => false)) {
+    try {
+      await first.scrollIntoViewIfNeeded().catch(() => {});
+      await first.click({ timeout: 2000 });
+      await humanPause(page, 120, 260);
+      return true;
+    } catch {
+      // continue to keyboard fallback
+    }
+  }
+
+  // Keyboard fallback when LinkedIn renders suggestions in custom widgets.
+  try {
+    await input.press("ArrowDown");
+    await humanPause(page, 100, 200);
+    await input.press("Enter");
+    await humanPause(page, 120, 260);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Fill all visible form fields in the current Easy Apply step.
  * Uses AI when a user profile is provided to intelligently answer any question.
@@ -580,9 +805,16 @@ async function fillFormFields(
   page: Page,
   phone?: string,
   userProfile?: UserProfile,
-  resumePath?: string
-) {
+  resumePath?: string,
+  resumeFileName?: string
+): Promise<ResumeStepStatus> {
   const useAI = !!userProfile && !!process.env.LITEROUTER_API_KEY;
+  const stepStatus: ResumeStepStatus = {
+    resumeStepDetected: false,
+    resumeUploadAttempted: false,
+    resumeUploadSucceeded: false,
+    resumeMatch: false,
+  };
 
   // Detect form container: modal dialog OR full-page apply content
   const isFullPage = /\/apply\//i.test(page.url());
@@ -610,30 +842,19 @@ async function fillFormFields(
     if (await phoneInput.isVisible().catch(() => false)) {
       const val = await phoneInput.inputValue().catch(() => "");
       if (!val?.trim()) {
-        await phoneInput.fill(phone || userProfile?.phone || "");
+        await humanFillField(page, phoneInput, phone || userProfile?.phone || "");
       }
     }
   }
 
-  // --- Resume file upload ---
-  if (resumePath && existsSync(resumePath)) {
-    const fileInputs = page.locator(scoped('input[type="file"]'));
-    const fileCount = await fileInputs.count().catch(() => 0);
-    for (let i = 0; i < fileCount; i++) {
-      try {
-        const input = fileInputs.nth(i);
-        if (!(await input.isVisible().catch(() => false))) continue;
-        const hasFile = await input
-          .evaluate((el: HTMLInputElement) => (el.files?.length || 0) > 0)
-          .catch(() => false);
-        if (hasFile) continue;
-        await input.setInputFiles(resumePath);
-        log("resume", `Uploaded resume file: ${resumePath}`);
-      } catch {
-        continue;
-      }
-    }
-  }
+  // --- Resume step (upload-only mode) ---
+  const resumeStatus = await uploadAndVerifyTargetResume(
+    page,
+    container,
+    resumePath,
+    resumeFileName
+  );
+  Object.assign(stepStatus, resumeStatus);
 
   // --- Empty required text / number / email inputs ---
   const textInputs = page.locator(
@@ -658,7 +879,7 @@ async function fillFormFields(
         const fieldCtx: FormFieldContext = { label, placeholder, fieldType: type, elementId: id };
         const answer = await getFieldAnswer(userProfile!, fieldCtx);
         if (answer) {
-          await input.fill(answer);
+          await humanFillField(page, input, answer);
           log("ai", `Filled "${label}" with AI answer: "${answer}"`);
           continue;
         }
@@ -666,44 +887,43 @@ async function fillFormFields(
 
       // Fallback: heuristic defaults
       if (/city|location/i.test(hint)) {
-        // If the question is about preferred/comfortable location, use comfortableLocations
-        if (/prefer|comfortable|relocat|willing|onsite|on.?site|work.*from/i.test(hint) && userProfile?.comfortableLocations?.length) {
-          await input.fill(userProfile.comfortableLocations.join(", "));
-        } else {
-          await input.fill(userProfile?.currentLocation || process.env.LINKEDIN_CITY || "New York");
-        }
+        // User-requested behavior: always type Nagpur and pick first suggestion.
+        const locationText = process.env.APPLY_LOCATION_TEXT?.trim() || "Nagpur";
+        await humanFillField(page, input, locationText);
+        const picked = await pickFirstLocationSuggestion(page, input, container);
+        log("fill", `Location input -> "${locationText}" (pickedFirst=${picked})`);
       } else if (/current.?ctc|current.?cost/i.test(hint)) {
-        await input.fill(userProfile?.currentCTC || "0");
+        await humanFillField(page, input, userProfile?.currentCTC || "0");
       } else if (/expected.?ctc|expected.?cost/i.test(hint)) {
-        await input.fill(userProfile?.expectedCTC || "0");
+        await humanFillField(page, input, userProfile?.expectedCTC || "0");
       } else if (/\bctc\b/i.test(hint)) {
-        await input.fill(userProfile?.expectedCTC || userProfile?.currentCTC || "0");
+        await humanFillField(page, input, userProfile?.expectedCTC || userProfile?.currentCTC || "0");
       } else if (/notice.?period|days.*notice|notice.*days/i.test(hint)) {
-        await input.fill(String(userProfile?.noticePeriodDays ?? 0));
+        await humanFillField(page, input, String(userProfile?.noticePeriodDays ?? 0));
       } else if (/year|experience/i.test(hint)) {
-        await input.fill(String(userProfile?.yearsOfExperience ?? process.env.LINKEDIN_YOE ?? "3"));
+        await humanFillField(page, input, String(userProfile?.yearsOfExperience ?? process.env.LINKEDIN_YOE ?? "3"));
       } else if (/salary|compensation|pay/i.test(hint)) {
-        await input.fill(userProfile?.expectedSalary || "0");
+        await humanFillField(page, input, userProfile?.expectedSalary || "0");
       } else if (/gpa|score/i.test(hint)) {
-        await input.fill(userProfile?.education?.gpa || process.env.LINKEDIN_GPA || "3.5");
+        await humanFillField(page, input, userProfile?.education?.gpa || process.env.LINKEDIN_GPA || "3.5");
       } else if (/linkedin/i.test(hint)) {
-        await input.fill(userProfile?.linkedinUrl || process.env.LINKEDIN_URL || "");
+        await humanFillField(page, input, userProfile?.linkedinUrl || process.env.LINKEDIN_URL || "");
       } else if (/github/i.test(hint)) {
-        await input.fill(userProfile?.githubUrl || "");
+        await humanFillField(page, input, userProfile?.githubUrl || "");
       } else if (/portfolio|website/i.test(hint)) {
-        await input.fill(userProfile?.portfolioUrl || userProfile?.websiteUrl || "");
+        await humanFillField(page, input, userProfile?.portfolioUrl || userProfile?.websiteUrl || "");
       } else if (/sponsor/i.test(hint)) {
-        await input.fill("No");
+        await humanFillField(page, input, "No");
       } else if (/race|ethnic/i.test(hint)) {
-        await input.fill("Asian");
+        await humanFillField(page, input, "Asian");
       } else if (/disabilit/i.test(hint)) {
-        await input.fill("No");
+        await humanFillField(page, input, "No");
       } else if (/veteran|vet\b/i.test(hint)) {
-        await input.fill("No");
+        await humanFillField(page, input, "No");
       } else if (/current.?company|company.?name|employer/i.test(hint) && userProfile?.experience?.length) {
-        await input.fill(userProfile.experience[0].company);
+        await humanFillField(page, input, userProfile.experience[0].company);
       } else if (/current.?role|current.?title|job.?title|designation/i.test(hint) && userProfile?.experience?.length) {
-        await input.fill(userProfile.experience[0].role);
+        await humanFillField(page, input, userProfile.experience[0].role);
       }
     } catch {
       continue;
@@ -736,7 +956,7 @@ async function fillFormFields(
         if (actualIdx >= 0) {
           const optVal = await sel.locator("option").nth(actualIdx).getAttribute("value");
           if (optVal) {
-            await sel.selectOption(optVal);
+            await humanSelectOption(page, sel, optVal);
             log("ai", `Selected "${realOptions[bestIdx]}" for "${label}"`);
             continue;
           }
@@ -758,7 +978,7 @@ async function fillFormFields(
           if (actualIdx >= 0) {
             const optVal = await sel.locator("option").nth(actualIdx).getAttribute("value");
             if (optVal) {
-              await sel.selectOption(optVal);
+              await humanSelectOption(page, sel, optVal);
               log("fill", `Location match: selected "${realOptions[matchIdx]}" for "${label}"`);
               continue;
             }
@@ -772,7 +992,7 @@ async function fillFormFields(
         if (actualIdx >= 0) {
           const optVal = await sel.locator("option").nth(actualIdx).getAttribute("value");
           if (optVal) {
-            await sel.selectOption(optVal);
+            await humanSelectOption(page, sel, optVal);
             log("fill", `EEO match: selected "${realOptions[eeoMatch]}" for "${label}"`);
             continue;
           }
@@ -781,7 +1001,7 @@ async function fillFormFields(
       const firstReal = options.findIndex((o) => o.trim() && !/select/i.test(o));
       if (firstReal >= 0) {
         const optVal = await sel.locator("option").nth(firstReal).getAttribute("value");
-        if (optVal) await sel.selectOption(optVal);
+        if (optVal) await humanSelectOption(page, sel, optVal);
       }
     } catch {
       continue;
@@ -820,7 +1040,7 @@ async function fillFormFields(
         if (actualIdx >= 0) {
           const optVal = await sel.locator("option").nth(actualIdx).getAttribute("value");
           if (optVal) {
-            await sel.selectOption(optVal);
+            await humanSelectOption(page, sel, optVal);
             log("ai", `Re-fill: selected "${realOptions[bestIdx]}" for dropdown`);
             continue;
           }
@@ -835,7 +1055,7 @@ async function fillFormFields(
         if (actualIdx >= 0) {
           const optVal = await sel.locator("option").nth(actualIdx).getAttribute("value");
           if (optVal) {
-            await sel.selectOption(optVal);
+            await humanSelectOption(page, sel, optVal);
             log("fill", `EEO re-fill: selected "${realOptions[eeoMatch]}" for dropdown`);
             continue;
           }
@@ -846,7 +1066,7 @@ async function fillFormFields(
       if (firstReal >= 0) {
         const optVal = await sel.locator("option").nth(firstReal).getAttribute("value");
         if (optVal) {
-          await sel.selectOption(optVal);
+          await humanSelectOption(page, sel, optVal);
           log("fill", `Fallback: selected first option for dropdown`);
         }
       }
@@ -880,7 +1100,7 @@ async function fillFormFields(
           const bestIdx = await pickBestOption(userProfile!, questionLabel, radioLabels);
           const target = radios.nth(bestIdx);
           if (await target.isVisible().catch(() => false)) {
-            await target.check({ force: true });
+            await humanCheckOption(page, target);
             log("ai", `Selected radio "${radioLabels[bestIdx]}" for "${questionLabel}"`);
             continue;
           }
@@ -899,7 +1119,7 @@ async function fillFormFields(
       if (eeoRadio !== null) {
         const target = radios.nth(eeoRadio);
         if (await target.isVisible().catch(() => false)) {
-          await target.check({ force: true });
+          await humanCheckOption(page, target);
           log("fill", `EEO radio: selected "${radioLabels2[eeoRadio]}" for "${questionLabel2}"`);
           continue;
         }
@@ -907,7 +1127,7 @@ async function fillFormFields(
       // Fallback: check the first radio
       const first = radios.first();
       if (await first.isVisible().catch(() => false)) {
-        await first.check({ force: true });
+        await humanCheckOption(page, first);
       }
     } catch {
       continue;
@@ -931,14 +1151,16 @@ async function fillFormFields(
         const fieldCtx: FormFieldContext = { label, placeholder, fieldType: "textarea", elementId: id };
         const answer = await getFieldAnswer(userProfile!, fieldCtx);
         if (answer) {
-          await ta.fill(answer);
+          await humanFillField(page, ta, answer);
           log("ai", `Filled textarea "${label}" with AI answer`);
           continue;
         }
       }
 
       // Fallback
-      await ta.fill(
+      await humanFillField(
+        page,
+        ta,
         userProfile?.coverNote ||
         process.env.LINKEDIN_COVER_NOTE ||
         "I am excited about this opportunity and believe my skills and experience make me a strong fit for this role."
@@ -956,11 +1178,13 @@ async function fillFormFields(
       const cb = checkboxes.nth(i);
       if (!(await cb.isVisible())) continue;
       if (await cb.isChecked()) continue;
-      await cb.check({ force: true });
+      await humanCheckOption(page, cb);
     } catch {
       continue;
     }
   }
+
+  return stepStatus;
 }
 
 /**
@@ -1005,21 +1229,88 @@ async function tryClickButton(
 ): Promise<boolean> {
   for (const sel of selectors) {
     try {
-      const btn = page.locator(sel).first();
-      if (!(await btn.isVisible({ timeout: 800 }).catch(() => false))) continue;
-      // Ensure the button is enabled (scroll it into view first)
-      await btn.scrollIntoViewIfNeeded().catch(() => {});
-      const disabled = await btn.isDisabled().catch(() => true);
-      if (disabled) {
-        log(label, `Button visible but disabled: ${sel}`);
-        continue;
+      const buttons = page.locator(sel);
+      const count = await buttons.count().catch(() => 0);
+      for (let i = 0; i < Math.min(count, 6); i++) {
+        const btn = buttons.nth(i);
+        if (!(await btn.isVisible({ timeout: 400 }).catch(() => false))) continue;
+        await btn.scrollIntoViewIfNeeded().catch(() => {});
+        const disabled = await btn.isDisabled().catch(() => false);
+        const ariaDisabled = (await btn.getAttribute("aria-disabled").catch(() => "")) === "true";
+        if (disabled || ariaDisabled) {
+          log(label, `Button visible but disabled: ${sel} [index=${i}]`);
+          continue;
+        }
+        await humanPause(page, 120, 260);
+        try {
+          await btn.click({ timeout: 3000 });
+        } catch {
+          await btn.click({ force: true, timeout: 3000 });
+        }
+        await humanPause(page, 140, 320);
+        log(label, `Clicked: ${sel} [index=${i}]`);
+        return true;
       }
-      await btn.click({ timeout: 3000 });
-      log(label, `Clicked: ${sel}`);
-      return true;
     } catch {
       continue;
     }
+  }
+
+  // Last resort: click modal footer primary action by text.
+  try {
+    const clicked = await page.evaluate((modeLabel) => {
+      const isTarget = (text: string) => {
+        const t = text.toLowerCase();
+        if (modeLabel.includes("submit")) return /submit|send/i.test(t);
+        if (modeLabel.includes("next") || modeLabel.includes("retry")) return /next|review|continue/i.test(t);
+        return /next|review|continue|submit|send/i.test(t);
+      };
+      const candidates = Array.from(
+        document.querySelectorAll(
+          '.artdeco-modal button, div[role="dialog"] button, .jobs-easy-apply-content button, button'
+        )
+      ) as HTMLButtonElement[];
+
+      for (const btn of candidates) {
+        const text = (btn.innerText || btn.textContent || "").trim();
+        if (!isTarget(text)) continue;
+        if (btn.disabled || btn.getAttribute("aria-disabled") === "true") continue;
+        const rect = btn.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) continue;
+        btn.click();
+        return text || "(no-text)";
+      }
+      return null;
+    }, label);
+    if (clicked) {
+      log(label, `Clicked via JS fallback: ${clicked}`);
+      return true;
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
+async function waitForAnyEnabledButton(
+  page: Page,
+  selectors: string[],
+  timeoutMs = 12000
+): Promise<boolean> {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    for (const sel of selectors) {
+      const buttons = page.locator(sel);
+      const count = await buttons.count().catch(() => 0);
+      for (let i = 0; i < Math.min(count, 6); i++) {
+        const btn = buttons.nth(i);
+        if (!(await btn.isVisible({ timeout: 300 }).catch(() => false))) continue;
+        const disabled = await btn.isDisabled().catch(() => false);
+        const ariaDisabled = (await btn.getAttribute("aria-disabled").catch(() => "")) === "true";
+        if (!disabled && !ariaDisabled) return true;
+      }
+    }
+    await page.waitForTimeout(350);
   }
   return false;
 }
@@ -1034,7 +1325,16 @@ async function tryClickButton(
 export async function applyToLinkedInJobs(
   options: ApplyOptions
 ): Promise<ApplyResult[]> {
-  const { jobs, headless = true, storageStatePath, phone, userProfile, onProgress } = options;
+  const {
+    jobs,
+    headless = true,
+    storageStatePath,
+    phone,
+    userProfile,
+    onProgress,
+    keepBrowserOpen = false,
+    keepBrowserOpenOnError = false,
+  } = options;
 
   const sessionPath = storageStatePath
     ? resolve(process.cwd(), storageStatePath)
@@ -1083,7 +1383,9 @@ export async function applyToLinkedInJobs(
           timeout: 45000,
         });
         await waitForJobDetail(page);
+        await page.waitForLoadState("networkidle").catch(() => {});
         await dismissOverlays(page);
+        await deliberateDelay(page, job.id, APPLY_PAGE_SETTLE_DELAY_MS, "Settling page before actions");
 
         // 2. Check for unpaid internship in JD
         if (await isUnpaidJob(page)) {
@@ -1104,13 +1406,16 @@ export async function applyToLinkedInJobs(
         }
 
         // 3. Click Easy Apply
+        await deliberateDelay(page, job.id, APPLY_PRE_EASY_APPLY_DELAY_MS, "Waiting before clicking Easy Apply");
         const clicked = await clickEasyApply(page);
         if (!clicked) {
           // One more try: reload the page and wait longer
           log(job.id, "First attempt failed, reloading page...");
           await page.reload({ waitUntil: "domcontentloaded", timeout: 15000 }).catch(() => {});
           await waitForJobDetail(page);
+          await page.waitForLoadState("networkidle").catch(() => {});
           await dismissOverlays(page);
+          await deliberateDelay(page, job.id, APPLY_PRE_EASY_APPLY_DELAY_MS, "Waiting before retry Easy Apply click");
           const retryClick = await clickEasyApply(page);
           if (!retryClick) {
             result.error = "Easy Apply button not found (even after reload)";
@@ -1120,6 +1425,7 @@ export async function applyToLinkedInJobs(
             continue;
           }
         }
+        await deliberateDelay(page, job.id, APPLY_POST_EASY_APPLY_DELAY_MS, "Waiting after Easy Apply click");
 
         // 4. Wait for the form to be ready (modal OR full-page SDUI)
         const formReady = await waitForApplyForm(page);
@@ -1135,6 +1441,7 @@ export async function applyToLinkedInJobs(
 
         // 5. Step through the multi-page form
         let submitted = false;
+        let flowFailureReason: string | undefined;
         const maxSteps = 15;
 
         const submitSelectors = [
@@ -1158,6 +1465,7 @@ export async function applyToLinkedInJobs(
           // Wait for the step content to render (DOM stability)
           await page.waitForLoadState('domcontentloaded').catch(() => {});
           await page.waitForTimeout(800);
+          await deliberateDelay(page, job.id, APPLY_STEP_START_DELAY_MS, `Step ${step + 1} pre-fill delay`);
 
           // Scroll down inside the form to reveal any lazy-loaded fields
           await page.evaluate(() => {
@@ -1175,13 +1483,26 @@ export async function applyToLinkedInJobs(
           }).catch(() => {});
 
           // Fill all form fields on this step
-          await fillFormFields(
+          const initialFillStatus = await fillFormFields(
             page,
             phone || process.env.LINKEDIN_PHONE,
             userProfile,
-            selectedResumePath
+            selectedResumePath,
+            selectedResume?.fileName
           );
-          await page.waitForTimeout(500);
+          if (
+            initialFillStatus.resumeStepDetected &&
+            initialFillStatus.resumeUploadAttempted &&
+            !initialFillStatus.resumeMatch
+          ) {
+            log(job.id, "RESUME_WARNING: Could not confidently verify selected resume after upload. Continuing.");
+            await debugScreenshot(page, `resume-mismatch-${job.id}`);
+          }
+          if (STEP_ADVANCE_DELAY_MS > 0) {
+            log(job.id, `Waiting ${STEP_ADVANCE_DELAY_MS}ms before Next/Review/Submit click`);
+            await page.waitForTimeout(STEP_ADVANCE_DELAY_MS);
+          }
+          await waitForAnyEnabledButton(page, [...submitSelectors, ...nextSelectors], 15000);
 
           // Check for "unpaid" keyword in form content
           if (await isUnpaidInForm(page)) {
@@ -1199,13 +1520,25 @@ export async function applyToLinkedInJobs(
             if (postSubmitErrors > 0) {
               log(job.id, `Submit clicked but ${postSubmitErrors} validation errors — form not accepted`);
               // Try filling once more, then give up if errors persist
-              await fillFormFields(
+              const refillStatus = await fillFormFields(
                 page,
                 phone || process.env.LINKEDIN_PHONE,
                 userProfile,
-                selectedResumePath
+                selectedResumePath,
+                selectedResume?.fileName
               );
-              await page.waitForTimeout(500);
+              if (
+                refillStatus.resumeStepDetected &&
+                refillStatus.resumeUploadAttempted &&
+                !refillStatus.resumeMatch
+              ) {
+                log(job.id, "RESUME_WARNING: Could not confidently verify selected resume after upload. Continuing.");
+                await debugScreenshot(page, `resume-mismatch-${job.id}`);
+              }
+              if (STEP_ADVANCE_DELAY_MS > 0) {
+                log(job.id, `Waiting ${STEP_ADVANCE_DELAY_MS}ms before submit retry`);
+                await page.waitForTimeout(STEP_ADVANCE_DELAY_MS);
+              }
               const stillErrors = await countValidationErrors(page);
               if (stillErrors > 0) {
                 log(job.id, `Still ${stillErrors} validation errors after re-fill, skipping job`);
@@ -1245,13 +1578,25 @@ export async function applyToLinkedInJobs(
             if (errorCount > 0) {
               log(job.id, `Step ${step + 1}: ${errorCount} validation errors, fields incomplete — cannot proceed`);
               // Try ONE more fill attempt
-              await fillFormFields(
+              const retryFillStatus = await fillFormFields(
                 page,
                 phone || process.env.LINKEDIN_PHONE,
                 userProfile,
-                selectedResumePath
+                selectedResumePath,
+                selectedResume?.fileName
               );
-              await page.waitForTimeout(500);
+              if (
+                retryFillStatus.resumeStepDetected &&
+                retryFillStatus.resumeUploadAttempted &&
+                !retryFillStatus.resumeMatch
+              ) {
+                log(job.id, "RESUME_WARNING: Could not confidently verify selected resume after upload. Continuing.");
+                await debugScreenshot(page, `resume-mismatch-${job.id}`);
+              }
+              if (STEP_ADVANCE_DELAY_MS > 0) {
+                log(job.id, `Waiting ${STEP_ADVANCE_DELAY_MS}ms before retry click`);
+                await page.waitForTimeout(STEP_ADVANCE_DELAY_MS);
+              }
               const errorsAfterRetry = await countValidationErrors(page);
               const retryClick = await tryClickButton(page, [...submitSelectors, ...nextSelectors], "retry-after-errors");
               if (!retryClick || errorsAfterRetry > 0) {
@@ -1263,13 +1608,25 @@ export async function applyToLinkedInJobs(
               // No validation errors but button not clickable — legacy retry
               log(job.id, `Step ${step + 1}: Next button not found or disabled, retrying fill...`);
               await page.waitForTimeout(500);
-              await fillFormFields(
+              const legacyRetryStatus = await fillFormFields(
                 page,
                 phone || process.env.LINKEDIN_PHONE,
                 userProfile,
-                selectedResumePath
+                selectedResumePath,
+                selectedResume?.fileName
               );
-              await page.waitForTimeout(500);
+              if (
+                legacyRetryStatus.resumeStepDetected &&
+                legacyRetryStatus.resumeUploadAttempted &&
+                !legacyRetryStatus.resumeMatch
+              ) {
+                log(job.id, "RESUME_WARNING: Could not confidently verify selected resume after upload. Continuing.");
+                await debugScreenshot(page, `resume-mismatch-${job.id}`);
+              }
+              if (STEP_ADVANCE_DELAY_MS > 0) {
+                log(job.id, `Waiting ${STEP_ADVANCE_DELAY_MS}ms before legacy retry click`);
+                await page.waitForTimeout(STEP_ADVANCE_DELAY_MS);
+              }
 
               const retry = await tryClickButton(page, [...submitSelectors, ...nextSelectors], "retry");
               if (!retry) {
@@ -1299,7 +1656,7 @@ export async function applyToLinkedInJobs(
 
         result.success = submitted;
         if (!submitted) {
-          result.error = "Could not complete application flow";
+          result.error = flowFailureReason || "Could not complete application flow";
           log(job.id, "Failed to submit");
           await dismissApplyModal(page);
         } else {
@@ -1318,6 +1675,14 @@ export async function applyToLinkedInJobs(
 
     return results;
   } finally {
+    const hasFailures = results.some((r) => !r.success);
+    const shouldHoldOpen = keepBrowserOpen || (keepBrowserOpenOnError && hasFailures);
+    if (shouldHoldOpen) {
+      console.log("[apply] Browser kept open for debugging. Press Enter to close.");
+      await new Promise<void>((resolvePromise) => {
+        process.stdin.once("data", () => resolvePromise());
+      });
+    }
     await browser.close();
   }
 }

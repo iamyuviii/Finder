@@ -15,6 +15,7 @@ worker.on("completed", (job, result) => {
   const count = result?.results?.length ?? 0;
   console.log(`Job ${job.id} completed:`, count, "applications");
   if (result?.note) console.log("  →", result.note);
+  if (result?.reportPath) console.log("  → report:", result.reportPath);
 });
 
 worker.on("failed", (job, err) => {
