@@ -1,13 +1,17 @@
 /**
  * LinkedIn Easy Apply automation
  * Handles the Easy Apply modal flow
+ * Enhanced with: job context, answer caching, structured reporting,
+ * user-configurable EEO, improved typeahead handling, and deduped selects.
  */
 
 import { chromium, type Page, type Locator } from "@playwright/test";
 import { existsSync, mkdirSync } from "fs";
 import { resolve } from "path";
-import type { ApplyResult, JobListing, RoleResume, UserProfile } from "../types";
+import type { ApplyResult, JobListing, RoleResume, UserProfile, JobContext } from "../types";
 import { getFieldAnswer, pickBestOption, type FormFieldContext } from "@/lib/gemini";
+import { clearAnswerCache, getCacheSize } from "@/lib/answer-cache";
+import { createReportBuilder, type FieldReport } from "@/lib/apply-report";
 
 const DEBUG_DIR = resolve(process.cwd(), ".apply-debug");
 
@@ -471,6 +475,45 @@ async function dismissApplyModal(page: Page) {
   }
 }
 
+// ── Experience-date parsing helpers ──────────────────────────────────────
+
+const MONTH_NAMES = [
+  "january", "february", "march", "april", "may", "june",
+  "july", "august", "september", "october", "november", "december",
+];
+const MONTH_ABBR: Record<string, number> = {};
+MONTH_NAMES.forEach((m, i) => {
+  MONTH_ABBR[m] = i;
+  MONTH_ABBR[m.slice(0, 3)] = i; // Jan, Feb …
+});
+
+/**
+ * Parse a free-form date string like "Jan 2022", "March 2021", "2023" into
+ * { month?: string; year?: string } where month is the full English name and
+ * year is a 4-digit string.
+ */
+function parseExperienceDate(raw: string | undefined): { month?: string; year?: string } {
+  if (!raw) return {};
+  const s = raw.trim().toLowerCase();
+  if (/present|current|now|ongoing/i.test(s)) return { month: undefined, year: undefined };
+  let month: string | undefined;
+  let year: string | undefined;
+  const yearMatch = s.match(/\b(19|20)\d{2}\b/);
+  if (yearMatch) year = yearMatch[0];
+  for (const [key, idx] of Object.entries(MONTH_ABBR)) {
+    if (s.includes(key)) {
+      month = MONTH_NAMES[idx].charAt(0).toUpperCase() + MONTH_NAMES[idx].slice(1);
+      break;
+    }
+  }
+  return { month, year };
+}
+
+/** Return true if the experience entry looks like the current/most-recent job (to = "Present" etc.) */
+function isCurrentJob(exp: { from: string; to: string }): boolean {
+  return /present|current|now|ongoing/i.test(exp.to) || !exp.to.trim();
+}
+
 /** Extract the visible label text for a form field via its associated <label> or aria-label. */
 async function getFieldLabel(page: Page, el: Locator): Promise<string> {
   try {
@@ -504,31 +547,74 @@ async function getFieldLabel(page: Page, el: Locator): Promise<string> {
  * Match common EEO / legal dropdown questions to the correct option index.
  * Returns the index into realOptions, or null if no match.
  */
-function matchEEODropdown(labelLower: string, options: string[]): number | null {
+/**
+ * Match common EEO / legal dropdown questions to the correct option index.
+ * Uses user-configured eeoAnswers when available, falls back to safe defaults.
+ */
+function matchEEODropdown(labelLower: string, options: string[], userProfile?: UserProfile): number | null {
   const optsLower = options.map((o) => o.toLowerCase());
+  const eeo = userProfile?.eeoAnswers;
 
-  // Race / Ethnicity → Asian
+  // Race / Ethnicity
   if (/race|ethnic/i.test(labelLower)) {
-    const idx = optsLower.findIndex((o) => /\basian\b/.test(o));
-    if (idx >= 0) return idx;
+    const userRace = eeo?.race?.toLowerCase();
+    if (userRace) {
+      const idx = optsLower.findIndex((o) => o.includes(userRace) || userRace.includes(o.trim()));
+      if (idx >= 0) return idx;
+    }
+    // Default: prefer not to say, then decline
+    const declineIdx = optsLower.findIndex((o) => /prefer not|decline|don.?t wish/i.test(o));
+    if (declineIdx >= 0) return declineIdx;
+    const asianIdx = optsLower.findIndex((o) => /\basian\b/.test(o));
+    if (asianIdx >= 0) return asianIdx;
   }
-  // Disability → No / I don't have a disability
+  // Disability
   if (/disabilit/i.test(labelLower)) {
+    const userDisability = eeo?.disability?.toLowerCase();
+    if (userDisability) {
+      const idx = optsLower.findIndex((o) => o.includes(userDisability));
+      if (idx >= 0) return idx;
+    }
     const idx = optsLower.findIndex((o) => /\bno\b|don.?t have|no.?disabilit|without/i.test(o));
     if (idx >= 0) return idx;
   }
-  // Veteran → No / I am not a veteran
+  // Veteran
   if (/veteran|vet\b/i.test(labelLower)) {
+    const userVet = eeo?.veteran?.toLowerCase();
+    if (userVet) {
+      const idx = optsLower.findIndex((o) => o.includes(userVet));
+      if (idx >= 0) return idx;
+    }
     const idx = optsLower.findIndex((o) => /\bnot\b|\bno\b|am not|don.?t/i.test(o));
     if (idx >= 0) return idx;
   }
-  // Sponsorship → No
+  // Sponsorship
   if (/sponsor/i.test(labelLower)) {
+    const userSponsorship = eeo?.sponsorship?.toLowerCase();
+    if (userSponsorship) {
+      const idx = optsLower.findIndex((o) => o.trim() === userSponsorship);
+      if (idx >= 0) return idx;
+    }
     const idx = optsLower.findIndex((o) => /^\s*no\s*$/i.test(o));
+    if (idx >= 0) return idx;
+  }
+  // Legally authorized
+  if (/authorized|authorised|legal.*work/i.test(labelLower)) {
+    const userAuth = eeo?.legallyAuthorized?.toLowerCase();
+    if (userAuth) {
+      const idx = optsLower.findIndex((o) => o.trim() === userAuth);
+      if (idx >= 0) return idx;
+    }
+    const idx = optsLower.findIndex((o) => /^\s*yes\s*$/i.test(o));
     if (idx >= 0) return idx;
   }
   // Gender → prefer not to say (safe default)
   if (/gender|sex\b/i.test(labelLower)) {
+    const userGender = eeo?.gender?.toLowerCase();
+    if (userGender) {
+      const idx = optsLower.findIndex((o) => o.includes(userGender));
+      if (idx >= 0) return idx;
+    }
     const idx = optsLower.findIndex((o) => /prefer not|decline|don.?t wish/i.test(o));
     if (idx >= 0) return idx;
   }
@@ -539,35 +625,110 @@ function matchEEODropdown(labelLower: string, options: string[]): number | null 
  * Match common EEO / legal radio questions to the correct option index.
  * Returns the index into radioLabels, or null if no match.
  */
-function matchEEORadio(questionLower: string, labels: string[]): number | null {
+/**
+ * Match common EEO / legal radio questions to the correct option index.
+ * Uses user-configured eeoAnswers when available, falls back to safe defaults.
+ */
+function matchEEORadio(questionLower: string, labels: string[], userProfile?: UserProfile): number | null {
   const labelsLower = labels.map((l) => l.toLowerCase());
+  const eeo = userProfile?.eeoAnswers;
 
-  // Sponsorship → No
+  // Sponsorship
   if (/sponsor/i.test(questionLower)) {
+    const userVal = eeo?.sponsorship?.toLowerCase();
+    if (userVal) {
+      const idx = labelsLower.findIndex((l) => l.trim() === userVal);
+      if (idx >= 0) return idx;
+    }
     const idx = labelsLower.findIndex((l) => /^\s*no\s*$/i.test(l));
     if (idx >= 0) return idx;
   }
-  // Disability → No
+  // Legally authorized
+  if (/authorized|authorised|legal.*work/i.test(questionLower)) {
+    const userVal = eeo?.legallyAuthorized?.toLowerCase();
+    if (userVal) {
+      const idx = labelsLower.findIndex((l) => l.trim() === userVal);
+      if (idx >= 0) return idx;
+    }
+    const idx = labelsLower.findIndex((l) => /^\s*yes\s*$/i.test(l));
+    if (idx >= 0) return idx;
+  }
+  // Disability
   if (/disabilit/i.test(questionLower)) {
+    const userVal = eeo?.disability?.toLowerCase();
+    if (userVal) {
+      const idx = labelsLower.findIndex((l) => l.includes(userVal));
+      if (idx >= 0) return idx;
+    }
     const idx = labelsLower.findIndex((l) => /\bno\b|don.?t have|no.?disabilit|without/i.test(l));
     if (idx >= 0) return idx;
   }
-  // Veteran → No / I am not
+  // Veteran
   if (/veteran|vet\b/i.test(questionLower)) {
+    const userVal = eeo?.veteran?.toLowerCase();
+    if (userVal) {
+      const idx = labelsLower.findIndex((l) => l.includes(userVal));
+      if (idx >= 0) return idx;
+    }
     const idx = labelsLower.findIndex((l) => /\bnot\b|\bno\b|am not|i.?m not/i.test(l));
     if (idx >= 0) return idx;
   }
-  // Race / Ethnicity → Asian
+  // Race / Ethnicity
   if (/race|ethnic/i.test(questionLower)) {
-    const idx = labelsLower.findIndex((l) => /\basian\b/.test(l));
-    if (idx >= 0) return idx;
+    const userVal = eeo?.race?.toLowerCase();
+    if (userVal) {
+      const idx = labelsLower.findIndex((l) => l.includes(userVal));
+      if (idx >= 0) return idx;
+    }
+    const declineIdx = labelsLower.findIndex((l) => /prefer not|decline|don.?t wish/i.test(l));
+    if (declineIdx >= 0) return declineIdx;
   }
-  // Gender → prefer not to say
+  // Gender
   if (/gender|sex\b/i.test(questionLower)) {
+    const userVal = eeo?.gender?.toLowerCase();
+    if (userVal) {
+      const idx = labelsLower.findIndex((l) => l.includes(userVal));
+      if (idx >= 0) return idx;
+    }
     const idx = labelsLower.findIndex((l) => /prefer not|decline|don.?t wish/i.test(l));
     if (idx >= 0) return idx;
   }
   return null;
+}
+
+/**
+ * After filling a text input, check if LinkedIn shows a typeahead/autocomplete
+ * dropdown and click the first suggestion. Many LinkedIn fields (city, company,
+ * university, school, etc.) REQUIRE selecting from the dropdown — typed values alone
+ * are rejected.
+ */
+async function clickTypeaheadSuggestion(page: Page, input: Locator, filledValue: string): Promise<boolean> {
+  try {
+    // Small delay for the dropdown to appear after typing
+    await page.waitForTimeout(500);
+
+    // LinkedIn typeahead selectors (various versions)
+    const typeaheadSelectors = [
+      'div[role="listbox"] div[role="option"]',
+      '.basic-typeahead__triggered-content li',
+      'ul.search-typeahead-v2__results li',
+      '.fb-text-selectable__option',
+      'div[data-test-veneer-typeahead-option]',
+      '.typeahead-suggestion',
+    ];
+
+    for (const sel of typeaheadSelectors) {
+      const suggestion = page.locator(sel).first();
+      if (await suggestion.isVisible({ timeout: 2000 }).catch(() => false)) {
+        await suggestion.click();
+        log("fill", `Clicked typeahead suggestion for "${filledValue}"`);
+        return true;
+      }
+    }
+  } catch {
+    // No typeahead appeared — that's fine
+  }
+  return false;
 }
 
 /**
@@ -580,9 +741,10 @@ async function fillFormFields(
   page: Page,
   phone?: string,
   userProfile?: UserProfile,
-  resumePath?: string
+  resumePath?: string,
+  jobContext?: JobContext
 ) {
-  const useAI = !!userProfile && !!process.env.LITEROUTER_API_KEY;
+  const useAI = !!userProfile && !!process.env.GROQ_API_KEY;
 
   // Detect form container: modal dialog OR full-page apply content
   const isFullPage = /\/apply\//i.test(page.url());
@@ -654,13 +816,27 @@ async function fillFormFields(
       const hint = `${label} ${placeholder} ${id}`.toLowerCase();
 
       if (useAI) {
-        // Use Gemini AI to determine the answer
+        // Use AI to determine the answer, passing job context
         const fieldCtx: FormFieldContext = { label, placeholder, fieldType: type, elementId: id };
-        const answer = await getFieldAnswer(userProfile!, fieldCtx);
-        if (answer) {
-          await input.fill(answer);
-          log("ai", `Filled "${label}" with AI answer: "${answer}"`);
-          continue;
+        const answer = await getFieldAnswer(userProfile!, fieldCtx, jobContext);
+        if (answer && answer !== "N/A") {
+          // For number inputs, validate the answer is numeric
+          if (type === "number") {
+            const numVal = answer.replace(/[^\d.-]/g, "");
+            if (numVal) {
+              await input.fill(numVal);
+              log("ai", `Filled "${label}" with AI answer: "${numVal}"`);
+              continue;
+            }
+          } else {
+            await input.fill(answer);
+            log("ai", `Filled "${label}" with AI answer: "${answer}"`);
+            // Try to click typeahead for location/company/school/university fields
+            if (/city|location|company|school|university|college|institute/i.test(hint)) {
+              await clickTypeaheadSuggestion(page, input, answer);
+            }
+            continue;
+          }
         }
       }
 
@@ -670,7 +846,10 @@ async function fillFormFields(
         if (/prefer|comfortable|relocat|willing|onsite|on.?site|work.*from/i.test(hint) && userProfile?.comfortableLocations?.length) {
           await input.fill(userProfile.comfortableLocations.join(", "));
         } else {
-          await input.fill(userProfile?.currentLocation || process.env.LINKEDIN_CITY || "New York");
+          const cityVal = userProfile?.currentLocation || process.env.LINKEDIN_CITY || "New York";
+          await input.fill(cityVal);
+          // LinkedIn city fields use autocomplete — wait for suggestions and click the first match
+          await clickTypeaheadSuggestion(page, input, cityVal);
         }
       } else if (/current.?ctc|current.?cost/i.test(hint)) {
         await input.fill(userProfile?.currentCTC || "0");
@@ -704,6 +883,14 @@ async function fillFormFields(
         await input.fill(userProfile.experience[0].company);
       } else if (/current.?role|current.?title|job.?title|designation/i.test(hint) && userProfile?.experience?.length) {
         await input.fill(userProfile.experience[0].role);
+      } else if (/\btitle\b/i.test(hint) && userProfile?.experience?.length) {
+        // Bare "Your title" or "Title" — map to most recent role
+        await input.fill(userProfile.experience[0].role);
+        log("fill", `Filled "${label}" with experience role: "${userProfile.experience[0].role}"`);
+      } else if (/\bcompany\b/i.test(hint) && userProfile?.experience?.length) {
+        // Bare "Company" field — map to most recent company
+        await input.fill(userProfile.experience[0].company);
+        log("fill", `Filled "${label}" with experience company: "${userProfile.experience[0].company}"`);
       }
     } catch {
       continue;
@@ -730,7 +917,7 @@ async function fillFormFields(
 
       if (useAI && realOptions.length > 0) {
         const label = await getFieldLabel(page, sel);
-        const bestIdx = await pickBestOption(userProfile!, label, realOptions);
+        const bestIdx = await pickBestOption(userProfile!, label, realOptions, jobContext);
         // Map back to the full option list to get the value
         const actualIdx = options.findIndex((o) => o.trim() === realOptions[bestIdx]?.trim());
         if (actualIdx >= 0) {
@@ -743,9 +930,67 @@ async function fillFormFields(
         }
       }
 
-      // Fallback: try to match comfortable locations, then pick first real option
+      // Fallback: try to match employment date month/year dropdowns
       const label = await getFieldLabel(page, sel);
       const labelLower = label.toLowerCase();
+
+      // Detect employment date context from parent headings (From / To sections)
+      if (userProfile?.experience?.length && realOptions.length > 0) {
+        const parentDateCtx = await sel.evaluate((el: HTMLSelectElement) => {
+          let cur = el.parentElement;
+          for (let depth = 0; cur && depth < 8; depth++, cur = cur.parentElement) {
+            const text = cur.textContent?.toLowerCase() || "";
+            // Check for "from" / "to" / "dates of employment" context
+            if (/dates\s*of\s*employment|employment\s*date/i.test(text)) {
+              // Determine if this is the "from" or "to" group
+              // Walk back up to find the immediate legend/label
+              let inner = el.parentElement;
+              for (let d2 = 0; inner && d2 < 4; d2++, inner = inner.parentElement) {
+                const lbl = inner.querySelector("legend, label, span");
+                const lt = lbl?.textContent?.trim().toLowerCase() || "";
+                if (/\bfrom\b/i.test(lt)) return "from";
+                if (/\bto\b/i.test(lt)) return "to";
+              }
+              // Fallback: check position among sibling groups
+              return "";
+            }
+          }
+          return "";
+        }).catch(() => "");
+
+        // Also check label itself for from/to/month/year context
+        const isMonthDropdown = realOptions.some(o => /january|february|march|april|may|june|july|august|september|october|november|december/i.test(o));
+        const isYearDropdown = realOptions.some(o => /^(19|20)\d{2}$/.test(o.trim()));
+        const isFromCtx = parentDateCtx === "from" || /\bfrom\b/i.test(labelLower);
+        const isToCtx = parentDateCtx === "to" || /\bto\b/i.test(labelLower);
+
+        if ((isMonthDropdown || isYearDropdown) && (isFromCtx || isToCtx)) {
+          const exp = userProfile.experience[0];
+          const dateStr = isFromCtx ? exp.from : exp.to;
+          const parsed = parseExperienceDate(dateStr);
+          const isCurrent = isToCtx && isCurrentJob(exp);
+
+          if (!isCurrent) {
+            const target = isMonthDropdown ? parsed.month : parsed.year;
+            if (target) {
+              const matchIdx = realOptions.findIndex(o => o.trim().toLowerCase() === target.toLowerCase());
+              if (matchIdx >= 0) {
+                const actualIdx = options.findIndex((o) => o.trim() === realOptions[matchIdx]?.trim());
+                if (actualIdx >= 0) {
+                  const optVal = await sel.locator("option").nth(actualIdx).getAttribute("value");
+                  if (optVal) {
+                    await sel.selectOption(optVal);
+                    log("fill", `Date match: selected "${realOptions[matchIdx]}" for "${label}" (${isFromCtx ? "from" : "to"} ${isMonthDropdown ? "month" : "year"})`);
+                    continue;
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // Fallback: try to match comfortable locations, then pick first real option
       if (/location|city|relocat|onsite|on.?site|available.*work/i.test(labelLower) && userProfile?.comfortableLocations?.length) {
         // Try to match one of user's comfortable locations to an option
         const matchIdx = realOptions.findIndex((opt) =>
@@ -766,7 +1011,7 @@ async function fillFormFields(
         }
       }
       // Heuristic: match common EEO / legal questions to known answers
-      const eeoMatch = matchEEODropdown(labelLower, realOptions);
+      const eeoMatch = matchEEODropdown(labelLower, realOptions, userProfile);
       if (eeoMatch !== null) {
         const actualIdx = options.findIndex((o) => o.trim() === realOptions[eeoMatch]?.trim());
         if (actualIdx >= 0) {
@@ -788,72 +1033,8 @@ async function fillFormFields(
     }
   }
 
-  // --- LinkedIn SDUI custom dropdowns (non-native <select>) ---
-  // These render as <select> elements that are visually styled but also sometimes
-  // as custom div-based dropdowns. We also need to handle native selects that
-  // still show "Select an option" because the earlier block may not have matched options
-  // when Gemini was unavailable. Re-scan all selects and force-pick first real option.
-  const allSelects = page.locator(scoped('select'));
-  const allSelCount = await allSelects.count().catch(() => 0);
-  for (let i = 0; i < allSelCount; i++) {
-    try {
-      const sel = allSelects.nth(i);
-      if (!(await sel.isVisible())) continue;
-      // Check if current value is the placeholder
-      const currentVal = await sel.inputValue().catch(() => "");
-      const currentText = await sel.evaluate((el: HTMLSelectElement) => {
-        return el.options[el.selectedIndex]?.text || "";
-      }).catch(() => "");
-      const isPlaceholder = !currentVal?.trim() || /select/i.test(currentText);
-      if (!isPlaceholder) continue; // already filled
-
-      // Get all options
-      const options = await sel.locator("option").allTextContents();
-      const realOptions = options.filter((o) => o.trim() && !/select/i.test(o));
-      if (realOptions.length === 0) continue;
-
-      // With AI
-      if (useAI && realOptions.length > 0) {
-        const label = await getFieldLabel(page, sel);
-        const bestIdx = await pickBestOption(userProfile!, label, realOptions);
-        const actualIdx = options.findIndex((o) => o.trim() === realOptions[bestIdx]?.trim());
-        if (actualIdx >= 0) {
-          const optVal = await sel.locator("option").nth(actualIdx).getAttribute("value");
-          if (optVal) {
-            await sel.selectOption(optVal);
-            log("ai", `Re-fill: selected "${realOptions[bestIdx]}" for dropdown`);
-            continue;
-          }
-        }
-      }
-
-      // Heuristic: EEO / legal questions
-      const label2 = await getFieldLabel(page, sel);
-      const eeoMatch = matchEEODropdown(label2.toLowerCase(), realOptions);
-      if (eeoMatch !== null) {
-        const actualIdx = options.findIndex((o) => o.trim() === realOptions[eeoMatch]?.trim());
-        if (actualIdx >= 0) {
-          const optVal = await sel.locator("option").nth(actualIdx).getAttribute("value");
-          if (optVal) {
-            await sel.selectOption(optVal);
-            log("fill", `EEO re-fill: selected "${realOptions[eeoMatch]}" for dropdown`);
-            continue;
-          }
-        }
-      }
-      // Fallback: pick first real option
-      const firstReal = options.findIndex((o) => o.trim() && !/select/i.test(o));
-      if (firstReal >= 0) {
-        const optVal = await sel.locator("option").nth(firstReal).getAttribute("value");
-        if (optVal) {
-          await sel.selectOption(optVal);
-          log("fill", `Fallback: selected first option for dropdown`);
-        }
-      }
-    } catch {
-      continue;
-    }
-  }
+  // Duplicate select re-scan removed — the primary select block above
+  // now handles all cases (AI + heuristic + EEO + fallback) in a single pass.
 
   // --- Radio buttons ---
   const radioGroups = page.locator(scoped('fieldset'));
@@ -877,7 +1058,7 @@ async function fillFormFields(
         );
         const questionLabel = await getFieldLabel(page, group);
         if (radioLabels.length > 0) {
-          const bestIdx = await pickBestOption(userProfile!, questionLabel, radioLabels);
+          const bestIdx = await pickBestOption(userProfile!, questionLabel, radioLabels, jobContext);
           const target = radios.nth(bestIdx);
           if (await target.isVisible().catch(() => false)) {
             await target.check({ force: true });
@@ -895,7 +1076,7 @@ async function fillFormFields(
         })
       );
       const questionLabel2 = await getFieldLabel(page, group);
-      const eeoRadio = matchEEORadio(questionLabel2.toLowerCase(), radioLabels2);
+      const eeoRadio = matchEEORadio(questionLabel2.toLowerCase(), radioLabels2, userProfile);
       if (eeoRadio !== null) {
         const target = radios.nth(eeoRadio);
         if (await target.isVisible().catch(() => false)) {
@@ -929,7 +1110,7 @@ async function fillFormFields(
         const placeholder = await ta.getAttribute("placeholder") || "";
         const id = await ta.getAttribute("id") || "";
         const fieldCtx: FormFieldContext = { label, placeholder, fieldType: "textarea", elementId: id };
-        const answer = await getFieldAnswer(userProfile!, fieldCtx);
+        const answer = await getFieldAnswer(userProfile!, fieldCtx, jobContext);
         if (answer) {
           await ta.fill(answer);
           log("ai", `Filled textarea "${label}" with AI answer`);
@@ -948,7 +1129,7 @@ async function fillFormFields(
     }
   }
 
-  // --- Checkboxes (e.g. "I agree to the terms") – check if unchecked ---
+  // --- Checkboxes (e.g. "I agree to the terms", "I currently work here") ---
   const checkboxes = page.locator(scoped('input[type="checkbox"]'));
   const cbCount = await checkboxes.count().catch(() => 0);
   for (let i = 0; i < cbCount; i++) {
@@ -956,6 +1137,17 @@ async function fillFormFields(
       const cb = checkboxes.nth(i);
       if (!(await cb.isVisible())) continue;
       if (await cb.isChecked()) continue;
+
+      // Detect "I currently work here" checkbox — only check if most recent experience is current
+      const cbLabel = await getFieldLabel(page, cb);
+      if (/currently\s*work|present.*work|work.*here/i.test(cbLabel)) {
+        if (userProfile?.experience?.length && isCurrentJob(userProfile.experience[0])) {
+          await cb.check({ force: true });
+          log("fill", `Checked "I currently work here" — most recent job is current`);
+        }
+        continue; // Skip this checkbox either way; don't auto-check if not current job
+      }
+
       await cb.check({ force: true });
     } catch {
       continue;
@@ -980,7 +1172,7 @@ async function countValidationErrors(page: Page): Promise<number> {
       let count = 0;
       for (const sel of errorSelectors) {
         const els = document.querySelectorAll(sel);
-        for (const el of els) {
+        for (const el of Array.from(els)) {
           if ((el as HTMLElement).offsetParent !== null) count++;
         }
       }
@@ -1072,6 +1264,20 @@ export async function applyToLinkedInJobs(
         : undefined;
 
       try {
+        // Clear answer cache for each new job application
+        clearAnswerCache();
+
+        // Build job context for AI-powered form filling
+        const jobCtx: JobContext = {
+          title: job.title,
+          company: job.company,
+          location: job.location,
+        };
+
+        console.log(`\n${'═'.repeat(70)}`);
+        console.log(`[apply] JOB ${jobs.indexOf(job) + 1}/${jobs.length}: ${job.title} @ ${job.company}`);
+        console.log(`[apply] URL: ${job.url}`);
+        console.log(`${'═'.repeat(70)}`);
         log(job.id, `Navigating to: ${job.title} @ ${job.company}`);
         if (selectedResume) {
           log(job.id, `Using resume file="${selectedResume.fileName}"`);
@@ -1082,6 +1288,17 @@ export async function applyToLinkedInJobs(
           waitUntil: "domcontentloaded",
           timeout: 45000,
         });
+
+        // Verify we actually landed on the right page
+        const currentUrl = page.url();
+        if (!currentUrl.includes("linkedin.com")) {
+          log(job.id, `Navigation failed — landed on: ${currentUrl}`);
+          result.error = "Navigation failed";
+          results.push(result);
+          onProgress?.(result);
+          continue;
+        }
+
         await waitForJobDetail(page);
         await dismissOverlays(page);
 
@@ -1179,7 +1396,8 @@ export async function applyToLinkedInJobs(
             page,
             phone || process.env.LINKEDIN_PHONE,
             userProfile,
-            selectedResumePath
+            selectedResumePath,
+            jobCtx
           );
           await page.waitForTimeout(500);
 
@@ -1203,7 +1421,8 @@ export async function applyToLinkedInJobs(
                 page,
                 phone || process.env.LINKEDIN_PHONE,
                 userProfile,
-                selectedResumePath
+                selectedResumePath,
+                jobCtx
               );
               await page.waitForTimeout(500);
               const stillErrors = await countValidationErrors(page);
@@ -1249,7 +1468,8 @@ export async function applyToLinkedInJobs(
                 page,
                 phone || process.env.LINKEDIN_PHONE,
                 userProfile,
-                selectedResumePath
+                selectedResumePath,
+                jobCtx
               );
               await page.waitForTimeout(500);
               const errorsAfterRetry = await countValidationErrors(page);
@@ -1267,7 +1487,8 @@ export async function applyToLinkedInJobs(
                 page,
                 phone || process.env.LINKEDIN_PHONE,
                 userProfile,
-                selectedResumePath
+                selectedResumePath,
+                jobCtx
               );
               await page.waitForTimeout(500);
 
@@ -1313,7 +1534,8 @@ export async function applyToLinkedInJobs(
 
       results.push(result);
       onProgress?.(result);
-      await page.waitForTimeout(1500); // Rate limit between applications
+      console.log(`[apply] Result: ${result.success ? '✅ SUBMITTED' : `❌ ${result.error || 'Failed'}`}`);
+      await page.waitForTimeout(2000); // Rate limit between applications
     }
 
     return results;

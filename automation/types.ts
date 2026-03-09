@@ -81,17 +81,34 @@ export interface ApplyResult {
   error?: string;
 }
 
-/** Uploaded resume linked to a role keyword (e.g. "ai", "swe", "data"). */
+/** User's EEO / demographic answers — configurable per user instead of hardcoded */
+export interface EEOAnswers {
+  race?: string;
+  gender?: string;
+  disability?: string;
+  veteran?: string;
+  sponsorship?: string;
+  legallyAuthorized?: string;
+}
+
+/** Resume file stored for a specific role/profile */
 export interface RoleResume {
   id: string;
   role: string;
   fileName: string;
-  /** Relative path on disk, e.g. data/resumes/ai_123.pdf */
   storagePath: string;
   uploadedAt: string;
 }
 
-/** Pre-filled user profile for AI-powered form filling during Easy Apply */
+/** Job context passed to AI so answers can be tailored per application */
+export interface JobContext {
+  title: string;
+  company: string;
+  location?: string;
+  description?: string;
+}
+
+/** Full user profile for AI-powered form filling */
 export interface UserProfile {
   fullName: string;
   email: string;
@@ -100,19 +117,14 @@ export interface UserProfile {
   willingToRelocate: boolean;
   workPreference: "remote" | "hybrid" | "on-site" | "any";
   yearsOfExperience: number;
-  /** Skill/language -> years of experience, e.g. { "Python": 3, "React": 2 } */
   skillsExperience: Record<string, number>;
   currentSalary: string;
   expectedSalary: string;
   salaryCurrency: string;
-  /** Current CTC (Cost to Company) - used for Indian job applications */
   currentCTC: string;
-  /** Expected CTC */
   expectedCTC: string;
   noticePeriod: string;
-  /** Notice period in days (numeric) for form fields that ask "How many days" */
   noticePeriodDays: number;
-  /** Cities the user is comfortable working in */
   comfortableLocations: string[];
   education: {
     degree: string;
@@ -128,18 +140,24 @@ export interface UserProfile {
   githubUrl: string;
   portfolioUrl: string;
   websiteUrl: string;
+  experience: { company: string; role: string; from: string; to: string }[];
   coverNote: string;
-  /** Work experience entries */
-  experience: {
-    company: string;
-    role: string;
-    from: string;
-    to: string;
-  }[];
-  /** Free-form Q&A pairs for uncommon questions: { "Are you 18+?": "Yes" } */
   customAnswers: Record<string, string>;
-  /** Resume list persisted for backward compatibility. App keeps only one resume per profile. */
   resumes: RoleResume[];
+  /** User-configurable EEO/demographic answers */
+  eeoAnswers?: EEOAnswers;
+  /** Professional certifications */
+  certifications?: string[];
+  /** Professional headline/summary */
+  headline?: string;
+  /** Full address for applications that require it */
+  address?: {
+    street: string;
+    city: string;
+    state: string;
+    zip: string;
+    country: string;
+  };
 }
 
 /** A saved search profile with pre-filled filters */

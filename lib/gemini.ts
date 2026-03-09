@@ -1,88 +1,57 @@
 /**
- * LiteRouter AI integration for intelligent form field filling.
- * Uses the free OpenAI-compatible API at https://api.literouter.com/v1
+ * Groq AI integration for intelligent form field filling.
+ * Uses the OpenAI-compatible SDK pointed at https://api.groq.com/openai/v1
  * Given a user profile and a form question, the AI decides the best answer.
  */
 
 import type { UserProfile } from "@/automation/types";
+import OpenAI from "openai";
 
-const LITEROUTER_BASE = "https://api.literouter.com/v1";
+const MODEL = "openai/gpt-oss-20b";
 
-/** Free models to try in order */
-const MODEL_CHAIN = [
-  "deepseek-free",
-  "mistral-free",
-  "llama-free",
-];
-
-/** Whether every model in the chain has failed */
-let _allModelsExhausted = false;
-
-function getApiKey(): string {
-  const apiKey = process.env.LITEROUTER_API_KEY;
+function getClient(): OpenAI {
+  const apiKey = process.env.GROQ_API_KEY;
   if (!apiKey) {
-    throw new Error("LITEROUTER_API_KEY is not set. Add it to your .env file.");
+    throw new Error("GROQ_API_KEY is not set. Add it to your .env file.");
   }
-  return apiKey;
+  return new OpenAI({
+    apiKey,
+    baseURL: "https://api.groq.com/openai/v1",
+  });
 }
 
 /**
- * Try generating content across the model chain.
- * Falls back to the next model on 429 (rate limit) errors.
+ * Generate a chat completion via Groq.
  */
-async function generateWithFallback(prompt: string): Promise<string> {
-  if (_allModelsExhausted) {
-    throw new Error("All LiteRouter models exhausted. Try again later.");
+async function generateWithFallback(
+  prompt: string,
+  systemPrompt?: string
+): Promise<string> {
+  const client = getClient();
+
+  const messages: OpenAI.ChatCompletionMessageParam[] = [];
+  if (systemPrompt) {
+    messages.push({ role: "system", content: systemPrompt });
   }
-  const apiKey = getApiKey();
-  const errors: string[] = [];
+  messages.push({ role: "user", content: prompt });
 
-  for (const modelName of MODEL_CHAIN) {
-    try {
-      const res = await fetch(`${LITEROUTER_BASE}/chat/completions`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify({
-          model: modelName,
-          messages: [{ role: "user", content: prompt }],
-          temperature: 0.3,
-        }),
-      });
+  try {
+    const res = await client.chat.completions.create({
+      model: MODEL,
+      messages,
+      temperature: 0,
+    });
 
-      if (res.status === 429) {
-        console.warn(`[literouter][${modelName}] Rate limited (429), trying next model...`);
-        errors.push(`${modelName}: 429`);
-        continue;
-      }
+    const text = res.choices?.[0]?.message?.content?.trim() ?? "";
+    if (text) return text;
 
-      if (!res.ok) {
-        const body = await res.text();
-        console.error(`[literouter][${modelName}] HTTP ${res.status}: ${body}`);
-        errors.push(`${modelName}: ${res.status}`);
-        continue;
-      }
-
-      const data = await res.json();
-      const text = data.choices?.[0]?.message?.content?.trim() ?? "";
-      if (text) {
-        return text;
-      }
-      console.warn(`[literouter][${modelName}] Empty response, trying next model...`);
-      errors.push(`${modelName}: empty`);
-    } catch (err: any) {
-      const msg = err?.message || String(err);
-      console.error(`[literouter][${modelName}] Error:`, msg);
-      errors.push(`${modelName}: ${msg}`);
-    }
+    console.warn("[groq] Empty response from model");
+    throw new Error("Groq returned an empty response");
+  } catch (err: any) {
+    const msg = err?.message || String(err);
+    console.error("[groq] Error:", msg);
+    throw new Error(`Groq completion failed: ${msg}`);
   }
-
-  _allModelsExhausted = true;
-  const detail = errors.join(", ");
-  console.error(`[literouter] ALL MODELS FAILED: ${detail}. Falling back to heuristics.`);
-  throw new Error(`All LiteRouter models failed: ${detail}`);
 }
 
 export interface FormFieldContext {
@@ -99,14 +68,21 @@ export interface FormFieldContext {
 }
 
 function extractJsonObject(text: string): string {
-  const fenced = text.match(/```json\s*([\s\S]*?)```/i);
-  if (fenced?.[1]) return fenced[1].trim();
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-  if (start >= 0 && end > start) {
-    return text.slice(start, end + 1).trim();
-  }
-  return text.trim();
+  // Strip markdown code fences
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const raw = fenced?.[1]?.trim() || text.trim();
+
+  // Find the outermost { ... }
+  const start = raw.indexOf("{");
+  const end = raw.lastIndexOf("}");
+  if (start < 0 || end <= start) return raw;
+
+  let jsonStr = raw.slice(start, end + 1);
+
+  // Fix common LLM JSON issues: trailing commas before } or ]
+  jsonStr = jsonStr.replace(/,\s*([}\]])/g, "$1");
+
+  return jsonStr;
 }
 
 /**
@@ -119,37 +95,60 @@ export async function parseResumeToProfilePatch(
   if (!resumeText.trim()) return {};
 
   const clipped = resumeText.slice(0, 24000);
-  const prompt = `You extract candidate profile data from resume text.
+  const systemPrompt = `You are a precise resume data extractor. You MUST extract ALL information that is explicitly stated in the resume. Return ONLY valid JSON — no markdown fences, no explanation, no extra text.
 
-Return JSON only. No markdown. No explanation.
-If a field is unknown, use empty string, 0, empty array, or empty object.
+CRITICAL EXTRACTION RULES:
+1. EXPERIENCE: Extract EVERY job/role listed. Look for sections labeled "Experience", "Work History", "Employment", "Professional Experience", or similar. Each entry needs:
+   - "company": the employer/organization name
+   - "role": the job title/position
+   - "from": start date (use format "MMM YYYY" e.g. "Jan 2020")
+   - "to": end date ("MMM YYYY" or "Present" if current)
+   Order from most recent to oldest.
 
-Target JSON shape:
+2. EDUCATION: Extract the HIGHEST/most recent degree. Look for sections labeled "Education", "Academic", "Qualifications", or similar:
+   - "degree": e.g. "B.Tech", "M.S.", "MBA", "Bachelor of Science"
+   - "field": major/specialization e.g. "Computer Science", "Electrical Engineering"
+   - "university": full institution name
+   - "gpa": GPA/CGPA/percentage if mentioned, otherwise ""
+   - "graduationYear": year of graduation e.g. "2022"
+
+3. SKILLS: Map each skill/technology to estimated years of experience. If years aren't explicit, estimate from work history duration where that skill was likely used. Use 0 if unknown.
+
+4. YEARS OF EXPERIENCE: Calculate total professional experience from the earliest job start date to today or the latest end date.
+
+5. CONTACT: Extract phone (with country code if present), email, LinkedIn URL, GitHub URL, portfolio/website URLs.
+
+6. LOCATION: Extract current city/location if mentioned.
+
+7. For unknown fields, use: empty string "", 0, empty array [], or empty object {}. Do NOT fabricate data.`;
+
+  const prompt = `Extract ALL profile data from this resume into the exact JSON structure below.
+
 {
-  "fullName": "string",
-  "email": "string",
-  "phone": "string",
-  "currentLocation": "string",
+  "fullName": "",
+  "email": "",
+  "phone": "",
+  "currentLocation": "",
   "yearsOfExperience": 0,
-  "skillsExperience": { "Skill Name": 3 },
-  "currentSalary": "string",
-  "expectedSalary": "string",
-  "salaryCurrency": "string",
-  "currentCTC": "string",
-  "expectedCTC": "string",
-  "noticePeriod": "string",
+  "skillsExperience": {},
+  "currentSalary": "",
+  "expectedSalary": "",
+  "salaryCurrency": "",
+  "currentCTC": "",
+  "expectedCTC": "",
+  "noticePeriod": "",
   "noticePeriodDays": 0,
-  "comfortableLocations": ["string"],
-  "education": { "degree": "string", "field": "string", "university": "string", "gpa": "string", "graduationYear": "string" },
-  "languages": [{ "name": "string", "proficiency": "string" }],
-  "visaStatus": "string",
-  "workAuthorization": "string",
-  "linkedinUrl": "string",
-  "githubUrl": "string",
-  "portfolioUrl": "string",
-  "websiteUrl": "string",
-  "coverNote": "string",
-  "experience": [{ "company": "string", "role": "string", "from": "string", "to": "string" }],
+  "comfortableLocations": [],
+  "education": { "degree": "", "field": "", "university": "", "gpa": "", "graduationYear": "" },
+  "languages": [],
+  "visaStatus": "",
+  "workAuthorization": "",
+  "linkedinUrl": "",
+  "githubUrl": "",
+  "portfolioUrl": "",
+  "websiteUrl": "",
+  "coverNote": "",
+  "experience": [],
   "customAnswers": {}
 }
 
@@ -157,12 +156,12 @@ Resume text:
 ${clipped}`;
 
   try {
-    const response = await generateWithFallback(prompt);
+    const response = await generateWithFallback(prompt, systemPrompt);
     const jsonText = extractJsonObject(response);
     const parsed = JSON.parse(jsonText) as Partial<UserProfile>;
     return parsed && typeof parsed === "object" ? parsed : {};
   } catch (err) {
-    console.error("[literouter] Resume parsing failed:", (err as Error).message);
+    console.error("[groq] Resume parsing failed:", (err as Error).message);
     return {};
   }
 }
@@ -182,31 +181,34 @@ export async function getFieldAnswer(
     optionsClause = `\nAvailable options: ${JSON.stringify(field.options)}`;
   }
 
-  const prompt = `You are an AI assistant helping fill out a job application form on LinkedIn Easy Apply.
+  const systemPrompt = `You are a STRICT form-filling assistant for a LinkedIn Easy Apply job application.
+
+CRITICAL RULES:
+1. You may ONLY use information that is EXPLICITLY present in the user profile below. Do NOT infer, assume, or fabricate ANY information.
+2. If the profile does not contain information relevant to the question, respond with the most conservative/safe default:
+   - For yes/no questions where the profile has no supporting evidence → answer "No"
+   - For country/location questions the profile doesn't mention → answer based ONLY on the locations listed in the profile
+   - For numeric fields with no data → answer "0"
+   - For text fields with no relevant data → answer "N/A"
+3. NEVER guess about education history, countries studied in, certifications, or qualifications not listed in the profile.
+4. For select/radio fields, return the EXACT text of one of the available options.
+5. Return ONLY the answer value — no explanation, no quotes, no formatting.
 
 USER PROFILE:
-${profileSummary}
+${profileSummary}`;
 
-FORM FIELD:
+  const prompt = `FORM FIELD:
 - Label: "${field.label}"
 - Placeholder: "${field.placeholder}"
 - Field type: ${field.fieldType}
 - Element ID: "${field.elementId}"${optionsClause}
 
-INSTRUCTIONS:
-- Based on the user profile above, provide the BEST answer for this form field.
-- Return ONLY the answer value, nothing else. No explanation, no quotes, no formatting.
-- For select/radio fields, return the EXACT text of one of the available options.
-- For number fields, return only a number.
-- For yes/no or boolean questions, return "Yes" or "No".
-- For text fields, keep the answer concise and professional.
-- If unsure, make a reasonable professional choice based on the profile.
-- Never return empty — always provide a reasonable answer.`;
+Based STRICTLY on the user profile, what is the correct answer for this field?`;
 
   try {
-    return await generateWithFallback(prompt);
+    return await generateWithFallback(prompt, systemPrompt);
   } catch (err) {
-    console.error(`[literouter] Failed to get answer for field "${field.label}":`, (err as Error).message);
+    console.error(`[groq] Failed to get answer for field "${field.label}":`, (err as Error).message);
     return "";
   }
 }
@@ -222,19 +224,24 @@ export async function pickBestOption(
 ): Promise<number> {
   const profileSummary = buildProfileSummary(profile);
 
-  const prompt = `You are an AI assistant helping with a job application form.
+  const systemPrompt = `You are a STRICT form-filling assistant. You MUST only use information explicitly present in the user profile. Do NOT guess, infer, or assume anything not stated in the profile.
+
+Key rules:
+- If the question asks about something NOT mentioned in the profile (e.g., a degree, country, certification), choose the negative/conservative option (e.g., "No", "None", "Prefer not to say", "N/A").
+- For EEO/demographic questions, choose "Prefer not to say" or "Decline to answer" if available.
+- NEVER select an affirmative answer (like "Yes") unless the profile explicitly supports it.
 
 USER PROFILE:
-${profileSummary}
+${profileSummary}`;
 
-QUESTION: "${questionLabel}"
+  const prompt = `QUESTION: "${questionLabel}"
 OPTIONS (indexed from 0):
 ${options.map((o, i) => `${i}: "${o}"`).join("\n")}
 
-Return ONLY the index number (0-based) of the best option for this user. Nothing else.`;
+Based STRICTLY on the user profile, return ONLY the index number (0-based) of the correct option. Nothing else.`;
 
   try {
-    const text = await generateWithFallback(prompt);
+    const text = await generateWithFallback(prompt, systemPrompt);
     const index = parseInt(text, 10);
     if (!isNaN(index) && index >= 0 && index < options.length) {
       return index;
@@ -247,7 +254,7 @@ Return ONLY the index number (0-based) of the best option for this user. Nothing
     }
     return 0;
   } catch (err) {
-    console.error(`[literouter] Failed to pick option for "${questionLabel}":`, (err as Error).message);
+    console.error(`[groq] Failed to pick option for "${questionLabel}":`, (err as Error).message);
     return 0;
   }
 }

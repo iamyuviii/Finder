@@ -52,6 +52,14 @@ function createDefaultProfile(): UserProfile {
     coverNote: "",
     customAnswers: {},
     resumes: [],
+    eeoAnswers: {
+      race: "",
+      gender: "",
+      disability: "",
+      veteran: "",
+      sponsorship: "",
+      legallyAuthorized: "",
+    },
   };
 }
 
@@ -113,6 +121,12 @@ export function loadUserProfile(profileId: string = "custom"): UserProfile {
 
 function saveUserProfile(profile: UserProfile, profileId: string = "custom") {
   localStorage.setItem(profileStorageKey(profileId), JSON.stringify(profile));
+  // Also sync profile to disk so the server-side worker can access it
+  fetch("/api/profile/save", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(profile),
+  }).catch((err) => console.warn("Could not sync profile to disk:", err));
 }
 
 function mergeResumeProfilePatch(
@@ -159,7 +173,15 @@ function mergeResumeProfilePatch(
     next.skillsExperience = { ...patch.skillsExperience, ...next.skillsExperience };
   }
   if (patch.education) {
-    next.education = { ...patch.education, ...next.education };
+    const patchEdu = patch.education;
+    const curEdu = next.education;
+    next.education = {
+      degree: curEdu.degree?.trim() || patchEdu.degree || "",
+      field: curEdu.field?.trim() || patchEdu.field || "",
+      university: curEdu.university?.trim() || patchEdu.university || "",
+      gpa: curEdu.gpa?.trim() || patchEdu.gpa || "",
+      graduationYear: curEdu.graduationYear?.trim() || patchEdu.graduationYear || "",
+    };
   }
   if (patch.languages?.length && (!next.languages || next.languages.length === 0)) {
     next.languages = patch.languages;
@@ -289,7 +311,7 @@ export default function UserProfileForm({
       fd.append("role", profileId);
 
       const res = await fetch("/api/resumes/upload", { method: "POST", body: fd });
-      const data = await res.json();
+      const data = await res.json();  
       if (!res.ok) {
         throw new Error(data.error || "Resume upload failed");
       }
@@ -396,6 +418,23 @@ export default function UserProfileForm({
                 </div>
               </div>
             )}
+            <button
+              type="button"
+              onClick={() => {
+                const fresh = createDefaultProfile();
+                setProfile(fresh);
+                saveUserProfile(fresh, profileId);
+                setUploadFile(null);
+                setUploadInfo(null);
+                setUploadError(null);
+                if (uploadInputRef.current) uploadInputRef.current.value = "";
+                setSaved(true);
+                setTimeout(() => setSaved(false), 1200);
+              }}
+              className="mt-3 text-sm text-red-400 hover:text-red-300 flex items-center gap-1"
+            >
+              <Trash2 className="w-3.5 h-3.5" /> Clear entire profile
+            </button>
           </div>
 
           {/* ── Basic Info ── */}
@@ -535,30 +574,6 @@ export default function UserProfileForm({
             </div>
           </div>
 
-          {/* ── Skills & Experience ── */}
-          <div>
-            <h3 className="text-sm font-semibold text-indigo-400 uppercase tracking-wide mb-3">Skills & Experience</h3>
-            {Object.keys(profile.skillsExperience).length > 0 && (
-              <div className="flex flex-wrap gap-2 mb-3">
-                {Object.entries(profile.skillsExperience).map(([skill, years]) => (
-                  <span key={skill} className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/5 text-sm">
-                    {skill}: {years}y
-                    <button onClick={() => removeSkill(skill)} className="text-white/40 hover:text-red-400 ml-1">
-                      <Trash2 className="w-3 h-3" />
-                    </button>
-                  </span>
-                ))}
-              </div>
-            )}
-            <div className="flex gap-2">
-              <input className="input !w-40" placeholder="Skill (e.g. Python)" value={newSkill} onChange={(e) => setNewSkill(e.target.value)} onKeyDown={(e) => e.key === "Enter" && addSkill()} />
-              <input className="input !w-24" type="number" min={0} placeholder="Years" value={newSkillYears} onChange={(e) => setNewSkillYears(e.target.value)} onKeyDown={(e) => e.key === "Enter" && addSkill()} />
-              <button onClick={addSkill} className="btn-secondary text-sm flex items-center gap-1">
-                <Plus className="w-3.5 h-3.5" /> Add
-              </button>
-            </div>
-          </div>
-
           {/* ── Work Experience ── */}
           <div>
             <h3 className="text-sm font-semibold text-indigo-400 uppercase tracking-wide mb-3">Work Experience</h3>
@@ -651,39 +666,14 @@ export default function UserProfileForm({
             </div>
           </div>
 
-          {/* ── Languages ── */}
-          <div>
-            <h3 className="text-sm font-semibold text-indigo-400 uppercase tracking-wide mb-3">Languages</h3>
-            {profile.languages.map((lang, idx) => (
-              <div key={idx} className="flex gap-2 mb-2 items-center">
-                <input className="input !w-40" value={lang.name} onChange={(e) => updateLanguage(idx, "name", e.target.value)} placeholder="Language" />
-                <select
-                  className="input !w-44"
-                  value={lang.proficiency}
-                  onChange={(e) => updateLanguage(idx, "proficiency", e.target.value)}
-                >
-                  {["Native", "Fluent", "Professional", "Conversational", "Basic"].map((p) => (
-                    <option key={p} value={p}>{p}</option>
-                  ))}
-                </select>
-                <button onClick={() => removeLanguage(idx)} className="text-white/40 hover:text-red-400">
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
-            ))}
-            <button onClick={addLanguage} className="text-sm text-indigo-400 hover:text-indigo-300 flex items-center gap-1 mt-1">
-              <Plus className="w-3.5 h-3.5" /> Add language
-            </button>
-          </div>
-
           {/* ── Visa & Authorization ── */}
           <div>
             <h3 className="text-sm font-semibold text-indigo-400 uppercase tracking-wide mb-3">Visa & Work Authorization</h3>
             <div className="grid gap-4 sm:grid-cols-2">
-              <div>
+              {/* <div>
                 <label className="label">Visa Status</label>
                 <input className="input" value={profile.visaStatus} onChange={(e) => update("visaStatus", e.target.value)} placeholder="US Citizen / H1B / OPT etc." />
-              </div>
+              </div> */}
               <div>
                 <label className="label">Work Authorization</label>
                 <input className="input" value={profile.workAuthorization} onChange={(e) => update("workAuthorization", e.target.value)} placeholder="Authorized to work in the US" />
@@ -715,20 +705,10 @@ export default function UserProfileForm({
           </div>
 
           {/* ── Cover Note ── */}
-          <div>
-            <h3 className="text-sm font-semibold text-indigo-400 uppercase tracking-wide mb-3">Default Cover Note</h3>
-            <textarea
-              className="input min-h-[80px]"
-              value={profile.coverNote}
-              onChange={(e) => update("coverNote", e.target.value)}
-              placeholder="I am excited about this opportunity..."
-            />
-          </div>
+
 
           {/* ── Custom Q&A ── */}
           <div>
-            <h3 className="text-sm font-semibold text-indigo-400 uppercase tracking-wide mb-3">Custom Q&A (for uncommon questions)</h3>
-            <p className="text-xs text-[var(--text-muted)] mb-3">Add question-answer pairs for questions Gemini might encounter. These will be included in the AI context.</p>
             {Object.keys(profile.customAnswers).length > 0 && (
               <div className="space-y-2 mb-3">
                 {Object.entries(profile.customAnswers).map(([q, a]) => (
@@ -750,6 +730,38 @@ export default function UserProfileForm({
               <button onClick={addCustomAnswer} className="btn-secondary text-sm flex items-center gap-1">
                 <Plus className="w-3.5 h-3.5" /> Add
               </button>
+            </div>
+          </div>
+
+          {/* ── EEO / Demographics ── */}
+          <div>
+            <h3 className="text-sm font-semibold text-indigo-400 uppercase tracking-wide mb-3">EEO & Demographics (Optional)</h3>
+            <p className="text-xs text-[var(--text-muted)] mb-3">Configure your answers for Equal Employment Opportunity questions. Leave blank to use safe defaults (e.g. "Prefer not to say").</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="label">Race / Ethnicity</label>
+                <input className="input" value={profile.eeoAnswers?.race || ""} onChange={(e) => update("eeoAnswers", { ...profile.eeoAnswers, race: e.target.value })} placeholder="e.g. Asian, White, Prefer not to say" />
+              </div>
+              <div>
+                <label className="label">Gender</label>
+                <input className="input" value={profile.eeoAnswers?.gender || ""} onChange={(e) => update("eeoAnswers", { ...profile.eeoAnswers, gender: e.target.value })} placeholder="e.g. Male, Female, Non-binary, Prefer not to say" />
+              </div>
+              <div>
+                <label className="label">Disability Status</label>
+                <input className="input" value={profile.eeoAnswers?.disability || ""} onChange={(e) => update("eeoAnswers", { ...profile.eeoAnswers, disability: e.target.value })} placeholder="e.g. No, Yes, Prefer not to say" />
+              </div>
+              <div>
+                <label className="label">Veteran Status</label>
+                <input className="input" value={profile.eeoAnswers?.veteran || ""} onChange={(e) => update("eeoAnswers", { ...profile.eeoAnswers, veteran: e.target.value })} placeholder="e.g. No, Yes, Prefer not to say" />
+              </div>
+              <div>
+                <label className="label">Require Visa Sponsorship?</label>
+                <input className="input" value={profile.eeoAnswers?.sponsorship || ""} onChange={(e) => update("eeoAnswers", { ...profile.eeoAnswers, sponsorship: e.target.value })} placeholder="Yes or No" />
+              </div>
+              <div>
+                <label className="label">Legally Authorized to Work?</label>
+                <input className="input" value={profile.eeoAnswers?.legallyAuthorized || ""} onChange={(e) => update("eeoAnswers", { ...profile.eeoAnswers, legallyAuthorized: e.target.value })} placeholder="Yes or No" />
+              </div>
             </div>
           </div>
 
