@@ -32,9 +32,9 @@ const ApplySchema = z.object({
       z.enum(Object.keys(LINKEDIN_REMOTE) as [keyof typeof LINKEDIN_REMOTE])
     )
     .optional(),
-  easyApplyOnly: z.boolean().optional(),
   maxApplications: z.coerce.number().min(1).max(50).optional(),
-  userProfile: z.record(z.any()).optional(),
+  easyApplyOnly: z.boolean().optional(),
+  userProfile: z.any().optional(),
 });
 
 export async function POST(req: NextRequest) {

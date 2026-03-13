@@ -20,22 +20,27 @@ function safeName(name: string): string {
 
 export async function POST(req: NextRequest) {
   try {
-    if (!process.env.LITEROUTER_API_KEY) {
+    if (!process.env.GROQ_API_KEY) {
       return NextResponse.json(
-        { error: "LITEROUTER_API_KEY is required for AI resume parsing." },
+        { error: "GROQ_API_KEY is required for AI resume parsing. Add it to your .env file." },
         { status: 400 }
       );
     }
 
     const form = await req.formData();
-    const file = form.get("file");
+    const file = form.get("file") as unknown;
     const roleRaw = form.get("role");
 
-    if (!(file instanceof File)) {
+    if (
+      !file ||
+      typeof file === "string" ||
+      typeof (file as Blob).arrayBuffer !== "function"
+    ) {
       return NextResponse.json({ error: "PDF file is required." }, { status: 400 });
     }
 
-    const uploadedName = (file.name || "resume.pdf").trim() || "resume.pdf";
+    const blob = file as Blob & { name?: string };
+    const uploadedName = (blob.name || "resume.pdf").trim() || "resume.pdf";
     if (!uploadedName.toLowerCase().endsWith(".pdf")) {
       return NextResponse.json(
         { error: "Only PDF resumes are supported." },
@@ -45,7 +50,7 @@ export async function POST(req: NextRequest) {
     const originalName = uploadedName;
     const safeOriginalName = safeName(uploadedName);
 
-    const arr = await file.arrayBuffer();
+    const arr = await blob.arrayBuffer();
     const buffer = Buffer.from(arr);
     if (buffer.length > MAX_FILE_SIZE) {
       return NextResponse.json(

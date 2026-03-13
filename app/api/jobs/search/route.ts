@@ -31,8 +31,8 @@ const SearchSchema = z.object({
       z.enum(Object.keys(LINKEDIN_REMOTE) as [keyof typeof LINKEDIN_REMOTE])
     )
     .optional(),
-  easyApplyOnly: z.boolean().optional(),
   maxResults: z.coerce.number().min(1).max(100).optional(),
+  easyApplyOnly: z.boolean().optional(),
 });
 
 export async function POST(req: NextRequest) {
@@ -46,7 +46,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { jobTitle, location, datePosted, experience, jobType, remote, easyApplyOnly, maxResults } =
+    const { jobTitle, location, datePosted, experience, jobType, remote, maxResults } =
       parsed.data;
 
     const sessionPath = process.env.LINKEDIN_SESSION_PATH || ".linkedin-session.json";
@@ -55,7 +55,7 @@ export async function POST(req: NextRequest) {
     const jobs = await searchLinkedInJobs({
       jobTitle,
       location,
-      filters: { datePosted, experience, jobType, remote, easyApplyOnly },
+      filters: { datePosted, experience, jobType, remote, easyApplyOnly: parsed.data.easyApplyOnly },
       maxResults: maxResults ?? 25,
       headless,
       storageStatePath: sessionPath,

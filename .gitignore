@@ -17,6 +17,3 @@ dist
 
 # LinkedIn session - contains your login cookies (never commit!)
 .linkedin-session.json
-
-# Uploaded resumes (local file storage for role-based auto upload)
-data/resumes

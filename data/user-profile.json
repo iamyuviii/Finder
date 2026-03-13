@@ -1,0 +1,88 @@
+{
+  "fullName": "Kshitij Tripathi",
+  "email": "ktripathee18@gmail.com",
+  "phone": "+91-9821072800",
+  "currentLocation": "",
+  "willingToRelocate": true,
+  "workPreference": "any",
+  "yearsOfExperience": 0,
+  "skillsExperience": {
+    "Java": 0,
+    "Springboot": 0,
+    "React.js": 0,
+    "Node.js": 0,
+    "MongoDB": 0,
+    "HTML": 0,
+    "CSS": 0,
+    "JavaScript": 0,
+    "Tailwind": 0,
+    "Redux Toolkit": 0,
+    "MySQL": 0,
+    "C++": 0,
+    "C": 0,
+    "PostgreSQL": 0,
+    "Postman": 0,
+    "Git": 0,
+    "GitHub": 0
+  },
+  "currentSalary": "0",
+  "expectedSalary": "500000",
+  "salaryCurrency": "USD",
+  "currentCTC": "0",
+  "expectedCTC": "1500000",
+  "noticePeriod": "0",
+  "noticePeriodDays": 0,
+  "comfortableLocations": [
+    "Delhi",
+    "Noida",
+    "Gurugram",
+    "Bangalore",
+    "Hyderabad"
+  ],
+  "education": {
+    "degree": "Bachelor of Technology",
+    "field": "CSE (Data Science and Analytics)",
+    "university": "Indian Institute of Information Technology, Nagpur",
+    "gpa": "7.96",
+    "graduationYear": "2026"
+  },
+  "languages": [
+    {
+      "name": "English",
+      "proficiency": "Native"
+    }
+  ],
+  "visaStatus": "",
+  "workAuthorization": "india",
+  "linkedinUrl": "http://localhost:3000/",
+  "githubUrl": "http://localhost:3000/",
+  "portfolioUrl": "",
+  "websiteUrl": "",
+  "experience": [
+    {
+      "company": "Zhecker Technologies",
+      "role": "Software Development Engineer Intern – Backend",
+      "from": "Jul 2025",
+      "to": "Dec 2025"
+    }
+  ],
+  "coverNote": "",
+  "customAnswers": {},
+  "resumes": [
+    {
+      "id": "1772996435703-oljbji",
+      "role": "frontend_dev",
+      "fileName": "Resume_Kshitij_TripathiJ.pdf",
+      "storagePath": "data/resumes/frontend_dev_1772996435703-oljbji.pdf",
+      "uploadedAt": "2026-03-08T19:00:37.849Z"
+    }
+  ],
+  "eeoAnswers": {
+    "race": "Asian",
+    "gender": "Male",
+    "disability": "NO",
+    "veteran": "No",
+    "sponsorship": "No",
+    "legallyAuthorized": "Yes "
+  }
+}

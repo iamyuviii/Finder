@@ -232,6 +232,10 @@ export async function searchLinkedInJobs(
       }
     }
 
+    // If easyApplyOnly is set, filter out non-Easy Apply jobs as a safety net
+    if (filters.easyApplyOnly) {
+      return jobs.filter((j) => j.easyApply);
+    }
     return jobs;
   } finally {
     await browser.close();

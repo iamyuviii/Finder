@@ -2,7 +2,7 @@ import { Queue, Worker, type Job } from "bullmq";
 import type { JobSearchPayload, ApplyResult, UserProfile } from "@/automation/types";
 import { searchLinkedInJobs } from "@/automation/linkedin/search";
 import { applyToLinkedInJobs } from "@/automation/linkedin/apply";
-import { mkdirSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { resolve } from "path";
 
 const connection = {
@@ -80,11 +80,17 @@ function writeApplyReport(report: ApplyReport): string {
   return absolutePath;
 }
 
-let _queue: Queue<JobSearchPayload & { jobId: string; userProfile?: UserProfile }> | null = null;
+/** Job data can optionally include the user profile for AI form filling */
+type ApplyJobData = JobSearchPayload & {
+  jobId: string;
+  userProfile?: UserProfile;
+};
+
+let _queue: Queue<ApplyJobData> | null = null;
 
 function getQueue() {
   if (!_queue) {
-    _queue = new Queue<JobSearchPayload & { jobId: string; userProfile?: UserProfile }>(
+    _queue = new Queue<ApplyJobData>(
       APPLY_QUEUE_NAME,
       {
         connection,
@@ -103,17 +109,39 @@ export const applyQueue = {
   add: (...args: Parameters<Queue["add"]>) => getQueue().add(...args),
 };
 
+/**
+ * Try to load a user profile from disk.
+ * The profile is stored as JSON in a well-known location by the web UI.
+ * Falls back to undefined if not found.
+ */
+function loadUserProfileFromDisk(): UserProfile | undefined {
+  const possiblePaths = [
+    resolve(process.cwd(), "data", "user-profile.json"),
+  ];
+  for (const p of possiblePaths) {
+    if (existsSync(p)) {
+      try {
+        const raw = readFileSync(p, "utf-8");
+        return JSON.parse(raw) as UserProfile;
+      } catch {
+        console.warn(`[queue] Could not parse profile from ${p}`);
+      }
+    }
+  }
+  return undefined;
+}
+
 export function createApplyWorker(
   onJobComplete?: (jobId: string, results: ApplyResult[]) => void
 ) {
   return new Worker<
-    JobSearchPayload & { jobId: string; userProfile?: UserProfile },
+    ApplyJobData,
     { results: ApplyResult[]; note?: string; reportPath?: string },
     string
   >(
     APPLY_QUEUE_NAME,
-    async (job: Job<JobSearchPayload & { jobId: string; userProfile?: UserProfile }>) => {
-      const { platform, jobTitle, location, filters, maxApplications, userProfile } =
+    async (job: Job<ApplyJobData>) => {
+      const { platform, jobTitle, location, filters, maxApplications } =
         job.data;
 
       if (platform !== "linkedin") {
@@ -149,12 +177,22 @@ export function createApplyWorker(
         return { results: [], note: "No jobs found.", reportPath };
       }
 
+      // Use profile from job data if provided, otherwise try loading from disk
+      const userProfile = job.data.userProfile ?? loadUserProfileFromDisk();
+      if (userProfile) {
+        console.log(`[worker] ✅ UserProfile loaded (name: "${userProfile.fullName || 'unnamed'}", source: ${job.data.userProfile ? 'queue data' : 'disk'})`);
+      } else {
+        console.warn(`[worker] ⚠️  No user profile found — AI form filling will be limited`);
+      }
+
+      console.log(`[worker] Found ${searchResults.length} jobs, starting apply...`);
+
       const results = await applyToLinkedInJobs({
         jobs: searchResults,
         headless,
         storageStatePath: sessionPath,
         phone: process.env.LINKEDIN_PHONE,
-        userProfile: userProfile as UserProfile | undefined,
+        userProfile,
       });
 
       onJobComplete?.(job.data.jobId, results);
