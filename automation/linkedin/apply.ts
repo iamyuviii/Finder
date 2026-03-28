@@ -44,23 +44,23 @@ const HUMAN_SLOW_FACTOR = Math.max(
 );
 const STEP_ADVANCE_DELAY_MS = Math.max(
   0,
-  Number.parseInt(process.env.APPLY_STEP_ADVANCE_DELAY_MS || "8000", 10) || 8000
+  Number.parseInt(process.env.APPLY_STEP_ADVANCE_DELAY_MS || "0", 10) || 0
 );
 const APPLY_PAGE_SETTLE_DELAY_MS = Math.max(
   0,
-  Number.parseInt(process.env.APPLY_PAGE_SETTLE_DELAY_MS || "1400", 10) || 1400
+  Number.parseInt(process.env.APPLY_PAGE_SETTLE_DELAY_MS || "600", 10) || 600
 );
 const APPLY_PRE_EASY_APPLY_DELAY_MS = Math.max(
   0,
-  Number.parseInt(process.env.APPLY_PRE_EASY_APPLY_DELAY_MS || "1200", 10) || 1200
+  Number.parseInt(process.env.APPLY_PRE_EASY_APPLY_DELAY_MS || "400", 10) || 400
 );
 const APPLY_POST_EASY_APPLY_DELAY_MS = Math.max(
   0,
-  Number.parseInt(process.env.APPLY_POST_EASY_APPLY_DELAY_MS || "1200", 10) || 1200
+  Number.parseInt(process.env.APPLY_POST_EASY_APPLY_DELAY_MS || "600", 10) || 600
 );
 const APPLY_STEP_START_DELAY_MS = Math.max(
   0,
-  Number.parseInt(process.env.APPLY_STEP_START_DELAY_MS || "1000", 10) || 1000
+  Number.parseInt(process.env.APPLY_STEP_START_DELAY_MS || "300", 10) || 300
 );
 
 function randomMs(min: number, max: number): number {
@@ -1661,7 +1661,6 @@ export async function applyToLinkedInJobs(
         }
 
         await waitForJobDetail(page);
-        await page.waitForLoadState("networkidle").catch(() => {});
         await dismissOverlays(page);
         await deliberateDelay(page, job.id, APPLY_PAGE_SETTLE_DELAY_MS, "Settling page before actions");
 
@@ -1781,7 +1780,6 @@ export async function applyToLinkedInJobs(
             log(job.id, `Waiting ${STEP_ADVANCE_DELAY_MS}ms before Next/Review/Submit click`);
             await page.waitForTimeout(STEP_ADVANCE_DELAY_MS);
           }
-          await waitForAnyEnabledButton(page, [...submitSelectors, ...nextSelectors], 15000);
 
           // Check for "unpaid" keyword in form content
           if (await isUnpaidInForm(page)) {
