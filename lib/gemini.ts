@@ -347,3 +347,71 @@ function buildJobContextSummary(jobContext?: JobContext): string {
 
   return lines.join("\n") || "No job context provided.";
 }
+
+// ─── Resume × Job Description Match Score ───────────────────────────────────
+
+export interface ScoreResult {
+  score: number;
+  breakdown: { skills: number; experience: number; education: number };
+  summary: string;
+}
+
+/**
+ * Score how well a resume matches a job description.
+ * Returns a 0-100 overall score plus per-category breakdown.
+ */
+export async function scoreJobMatch(
+  resumeText: string,
+  jobDescription: string,
+  jobTitle: string
+): Promise<ScoreResult> {
+  const clippedResume = resumeText.slice(0, 6000);
+  const clippedJD     = jobDescription.slice(0, 4000);
+
+  const systemPrompt = `You are an expert ATS (Applicant Tracking System) and technical recruiter.
+Your task is to score how well a candidate's resume matches a job description.
+Return ONLY valid JSON — no markdown fences, no explanation, no extra text.
+
+Scoring rules:
+- score (0-100): overall match
+- skills (0-100): technical & tool overlap between resume and JD
+- experience (0-100): years, seniority, and domain alignment
+- education (0-100): degree, field, or certifications match
+- summary: single concise sentence explaining the score (max 20 words)
+
+JSON format:
+{"score": 0, "breakdown": {"skills": 0, "experience": 0, "education": 0}, "summary": ""}`;
+
+  const prompt = `JOB TITLE: ${jobTitle}
+
+JOB DESCRIPTION:
+${clippedJD}
+
+RESUME:
+${clippedResume}
+
+Score this resume against the job description. Return ONLY the JSON object.`;
+
+  try {
+    const response = await generateWithFallback(prompt, systemPrompt);
+    const jsonText = extractJsonObject(response);
+    const parsed   = JSON.parse(jsonText);
+
+    return {
+      score:     Math.max(0, Math.min(100, Math.round(parsed.score ?? 0))),
+      breakdown: {
+        skills:     Math.max(0, Math.min(100, Math.round(parsed.breakdown?.skills     ?? 0))),
+        experience: Math.max(0, Math.min(100, Math.round(parsed.breakdown?.experience ?? 0))),
+        education:  Math.max(0, Math.min(100, Math.round(parsed.breakdown?.education  ?? 0))),
+      },
+      summary: String(parsed.summary ?? "").slice(0, 200),
+    };
+  } catch (err) {
+    console.error("[groq] scoreJobMatch failed:", (err as Error).message);
+    return {
+      score: 0,
+      breakdown: { skills: 0, experience: 0, education: 0 },
+      summary: "Scoring failed — please try again.",
+    };
+  }
+}

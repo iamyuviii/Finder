@@ -4,6 +4,7 @@ import { searchLinkedInJobs } from "@/automation/linkedin/search";
 import { applyToLinkedInJobs } from "@/automation/linkedin/apply";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { resolve } from "path";
+import { saveApplication } from "@/lib/tracker-store";
 
 const connection = {
   host: process.env.REDIS_HOST || "localhost",
@@ -208,6 +209,29 @@ export function createApplyWorker(
         results
       );
       const reportPath = writeApplyReport(report);
+
+      // ── Persist each result to Redis tracker store (cloud-accessible) ──
+      const now = new Date().toISOString();
+      // Build a map of jobId → URL from searchResults (ApplyResult has no URL field)
+      const urlMap = new Map(searchResults.map((j) => [j.id, j.url]));
+      await Promise.allSettled(
+        results.map((r) =>
+          saveApplication({
+            jobId:        r.jobId,
+            jobTitle:     r.jobTitle,
+            company:      r.company,
+            jobUrl:       urlMap.get(r.jobId) ?? "",
+            appliedAt:    now,
+            result:       r.success ? "submitted" : "failed",
+            failureReason: r.success ? undefined : (r.error || "Unknown failure"),
+            durationMs:   0,
+            totalAICalls: 0,
+          }).catch((err) =>
+            console.warn(`[worker] tracker-store save failed for ${r.jobId}:`, err.message)
+          )
+        )
+      );
+
       return { results, reportPath };
     },
     {
