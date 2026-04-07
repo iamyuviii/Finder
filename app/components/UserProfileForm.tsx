@@ -354,29 +354,31 @@ export default function UserProfileForm({
     <section className="mb-10">
       <button
         onClick={() => setExpanded(!expanded)}
-        className="w-full flex items-center justify-between text-lg font-medium mb-4 hover:text-indigo-400 transition-colors"
+        className="w-full flex items-center justify-between text-lg font-medium mb-4 hover:text-white transition-colors"
       >
-        <span>Application Profile (for AI form filling): {profileLabel}</span>
-        {expanded ? <ChevronUp className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}
+        <span className="text-[13px] tracking-wide uppercase text-white font-medium">Application Profile (Auto-Fill Source): {profileLabel}</span>
+        <div className="w-8 h-8 rounded border border-white/[0.08] flex items-center justify-center bg-[#080808]">
+          {expanded ? <ChevronUp className="w-4 h-4 text-[#888888]" /> : <ChevronDown className="w-4 h-4 text-[#888888]" />}
+        </div>
       </button>
 
       {!expanded && (
-        <p className="text-sm text-[var(--text-muted)]">
+        <p className="text-[13px] text-[#666666]">
           {profile.fullName
-            ? `Profile (${profileLabel}): ${profile.fullName} · ${profile.currentLocation || "No location"} · ${profile.yearsOfExperience}y exp · ${(profile.resumes || []).length ? "resume uploaded" : "no resume"}`
-            : "No profile set. Expand to fill your details for AI-powered form filling."}
+            ? `Active Source: ${profile.fullName} · ${profile.currentLocation || "Location Unset"} · ${profile.yearsOfExperience}y exp · ${(profile.resumes || []).length ? "Resume Attached" : "Missing Resume"}`
+            : "No valid profile mapping detected. Expand to configure."}
         </p>
       )}
 
       {expanded && (
-        <div className="space-y-6 p-5 rounded-xl bg-[var(--surface)] border border-[var(--border)]">
+        <div className="space-y-8 p-6 rounded-lg bg-[#080808] border border-white/[0.04]">
           {/* ── Resume Upload & AI Autofill ── */}
           <div>
-            <h3 className="text-sm font-semibold text-indigo-400 uppercase tracking-wide mb-3">
-              Resume
+            <h3 className="text-[11px] font-medium text-white mb-1.5 uppercase tracking-wide flex items-center gap-2">
+              <Upload className="w-3.5 h-3.5" /> Core Knowledge Source
             </h3>
-            <p className="text-xs text-[var(--text-muted)] mb-3">
-              One resume per profile. Uploading a new file replaces the previous one for this selected profile.
+            <p className="text-[11px] text-[#666666] mb-3">
+              Upload a valid PDF to automatically extract entities and populate internal structured fields.
             </p>
             <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
               <input
@@ -390,28 +392,28 @@ export default function UserProfileForm({
                 type="button"
                 onClick={handleUploadResume}
                 disabled={uploadingResume || !uploadFile}
-                className="btn-primary flex items-center gap-2"
+                className="btn-primary flex items-center gap-2 px-6"
               >
                 {uploadingResume ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
                 ) : (
-                  <Upload className="w-4 h-4" />
+                  <Save className="w-4 h-4" />
                 )}
                 Upload
               </button>
             </div>
-            {uploadError && <p className="mt-2 text-sm text-[var(--error)]">{uploadError}</p>}
-            {uploadInfo && <p className="mt-2 text-sm text-[var(--success)]">{uploadInfo}</p>}
+            {uploadError && <p className="mt-2 text-[11px] text-red-500">{uploadError}</p>}
+            {uploadInfo && <p className="mt-2 text-[11px] text-emerald-500">{uploadInfo}</p>}
             {profile.resumes?.[0] && (
-              <div className="mt-3 space-y-2">
-                <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-white/5 border border-white/10">
+              <div className="mt-4 space-y-2">
+                <div className="flex items-center justify-between gap-2 p-3 rounded-md bg-[#0A0A0A] border border-white/[0.04]">
                   <div className="min-w-0">
-                    <p className="text-sm truncate">{profile.resumes[0].fileName}</p>
+                    <p className="text-[12px] text-white truncate">{profile.resumes[0].fileName}</p>
                   </div>
                   <button
                     type="button"
                     onClick={removeResume}
-                    className="text-white/40 hover:text-red-400 shrink-0"
+                    className="text-[#666666] hover:text-red-400 shrink-0 transition-colors"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -431,15 +433,15 @@ export default function UserProfileForm({
                 setSaved(true);
                 setTimeout(() => setSaved(false), 1200);
               }}
-              className="mt-3 text-sm text-red-400 hover:text-red-300 flex items-center gap-1"
+              className="mt-4 text-[11px] text-red-500 hover:text-red-400 flex items-center gap-1 font-medium transition-colors"
             >
-              <Trash2 className="w-3.5 h-3.5" /> Clear entire profile
+              <Trash2 className="w-3.5 h-3.5" /> Purge entity cache
             </button>
           </div>
 
           {/* ── Basic Info ── */}
           <div>
-            <h3 className="text-sm font-semibold text-indigo-400 uppercase tracking-wide mb-3">Basic Info</h3>
+            <h3 className="text-[11px] font-medium text-white mb-4 uppercase tracking-wide">Basic Meta</h3>
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
                 <label className="label">Full Name</label>
@@ -462,7 +464,7 @@ export default function UserProfileForm({
 
           {/* ── Work Preferences ── */}
           <div>
-            <h3 className="text-sm font-semibold text-indigo-400 uppercase tracking-wide mb-3">Work Preferences</h3>
+            <h3 className="text-[11px] font-medium text-white mb-4 uppercase tracking-wide mt-8 border-t border-white/[0.04] pt-8">Operational Parameters</h3>
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
                 <label className="label">Work Preference</label>
@@ -576,7 +578,7 @@ export default function UserProfileForm({
 
           {/* ── Work Experience ── */}
           <div>
-            <h3 className="text-sm font-semibold text-indigo-400 uppercase tracking-wide mb-3">Work Experience</h3>
+            <h3 className="text-[11px] font-medium text-white mb-4 uppercase tracking-wide mt-8 border-t border-white/[0.04] pt-8">Professional Trajectory</h3>
             {(profile.experience || []).map((exp, idx) => (
               <div key={idx} className="flex gap-2 mb-2 items-start flex-wrap p-3 rounded-lg bg-white/5">
                 <div className="grid gap-2 sm:grid-cols-2 flex-1 min-w-0">
@@ -639,7 +641,7 @@ export default function UserProfileForm({
 
           {/* ── Education ── */}
           <div>
-            <h3 className="text-sm font-semibold text-indigo-400 uppercase tracking-wide mb-3">Education</h3>
+            <h3 className="text-[11px] font-medium text-white mb-4 uppercase tracking-wide mt-8 border-t border-white/[0.04] pt-8">Academic Standing</h3>
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
                 <label className="label">Degree</label>
@@ -668,7 +670,7 @@ export default function UserProfileForm({
 
           {/* ── Visa & Authorization ── */}
           <div>
-            <h3 className="text-sm font-semibold text-indigo-400 uppercase tracking-wide mb-3">Visa & Work Authorization</h3>
+            <h3 className="text-[11px] font-medium text-white mb-4 uppercase tracking-wide mt-8 border-t border-white/[0.04] pt-8">Legal Classification</h3>
             <div className="grid gap-4 sm:grid-cols-2">
               {/* <div>
                 <label className="label">Visa Status</label>
@@ -683,7 +685,7 @@ export default function UserProfileForm({
 
           {/* ── Links ── */}
           <div>
-            <h3 className="text-sm font-semibold text-indigo-400 uppercase tracking-wide mb-3">Links</h3>
+            <h3 className="text-[11px] font-medium text-white mb-4 uppercase tracking-wide mt-8 border-t border-white/[0.04] pt-8">Network Locators</h3>
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
                 <label className="label">LinkedIn URL</label>
@@ -735,7 +737,7 @@ export default function UserProfileForm({
 
           {/* ── EEO / Demographics ── */}
           <div>
-            <h3 className="text-sm font-semibold text-indigo-400 uppercase tracking-wide mb-3">EEO & Demographics (Optional)</h3>
+            <h3 className="text-[11px] font-medium text-white mb-4 uppercase tracking-wide mt-8 border-t border-white/[0.04] pt-8">EEO / Demographic Meta</h3>
             <p className="text-xs text-[var(--text-muted)] mb-3">Configure your answers for Equal Employment Opportunity questions. Leave blank to use safe defaults (e.g. "Prefer not to say").</p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
@@ -766,12 +768,12 @@ export default function UserProfileForm({
           </div>
 
           {/* ── Save Button ── */}
-          <div className="flex items-center gap-3 pt-2">
-            <button onClick={handleSave} className="btn-primary flex items-center gap-2">
+          <div className="flex items-center gap-3 pt-6 border-t border-white/[0.04]">
+            <button onClick={handleSave} className="btn-primary flex items-center gap-2 h-10 px-6">
               <Save className="w-4 h-4" />
-              Save Profile
+              Commit Configuration
             </button>
-            {saved && <span className="text-sm text-[var(--success)]">Profile saved!</span>}
+            {saved && <span className="text-[12px] text-emerald-500 font-medium">State synced to persistent storage.</span>}
           </div>
         </div>
       )}

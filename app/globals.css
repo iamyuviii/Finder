@@ -3,14 +3,14 @@
 @tailwind utilities;
 
 :root {
-  --bg: #0a0a0f;
-  --surface: #14141f;
-  --surface-hover: #1c1c2a;
-  --border: #2a2a3a;
-  --text: #e8e8ed;
-  --text-muted: #8888a0;
-  --accent: #6366f1;
-  --accent-hover: #818cf8;
+  --bg: #030303;
+  --surface: #0a0a0a;
+  --surface-hover: #121212;
+  --border: rgba(255, 255, 255, 0.06);
+  --text: #eaeaea;
+  --text-muted: #888888;
+  --accent: #ffffff;
+  --accent-hover: #eaeaea;
   --success: #22c55e;
   --error: #ef4444;
 }
@@ -22,18 +22,18 @@ body {
 
 @layer components {
   .btn {
-    @apply px-4 py-2 rounded-lg font-medium transition-colors;
+    @apply px-4 py-2.5 rounded-md text-[13px] font-medium transition-colors flex items-center justify-center;
   }
   .btn-primary {
-    @apply btn bg-indigo-600 text-white hover:bg-indigo-500;
+    @apply btn bg-white text-black hover:bg-[#eaeaea];
   }
   .btn-secondary {
-    @apply btn bg-white/10 text-white hover:bg-white/20 border border-white/20;
+    @apply btn bg-[#0a0a0a] text-white border border-white/[0.08] hover:bg-[#121212];
   }
   .input {
-    @apply w-full px-4 py-2.5 rounded-lg bg-white/5 border border-white/10 text-white placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-indigo-500/50;
+    @apply w-full px-3 py-2 rounded-md bg-[#080808] border border-white/[0.08] text-[13px] text-white placeholder:text-[#666666] focus:outline-none focus:border-white/[0.2] focus:ring-1 focus:ring-white/[0.1] transition-colors;
   }
   .label {
-    @apply block text-sm font-medium text-white/80 mb-1;
+    @apply block text-[12px] font-medium text-[#888888] mb-1.5;
   }
 }

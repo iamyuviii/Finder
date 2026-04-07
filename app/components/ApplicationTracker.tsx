@@ -201,14 +201,14 @@ function ScoreModal({
         style={{ background: "#1a1a28" }}
       >
         {/* Header */}
-        <div className="flex items-start justify-between mb-5">
+        <div className="flex items-start justify-between mb-6">
           <div>
-            <h3 className="font-semibold text-white text-base">{app.jobTitle}</h3>
-            <p className="text-sm text-white/50 mt-0.5">{app.company}</p>
+            <h3 className="font-semibold text-white text-[15px]">{app.jobTitle}</h3>
+            <p className="text-[13px] text-[#888888] mt-0.5">{app.company}</p>
           </div>
           <button
             onClick={onClose}
-            className="p-1.5 rounded-lg text-white/40 hover:text-white hover:bg-white/10 transition-colors"
+            className="p-1.5 rounded-md text-[#666666] hover:text-white hover:bg-white/[0.04] transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
@@ -216,63 +216,58 @@ function ScoreModal({
 
         {/* Score result */}
         {result ? (
-          <div className="mb-5">
-            <div className="flex items-center gap-6 mb-5">
-              <ScoreRing score={result.score} size={96} />
+          <div className="mb-6">
+            <div className="flex items-center gap-6 mb-6">
+              <ScoreRing score={result.score} size={88} />
               <div className="flex-1">
                 <p
-                  className="text-sm font-medium mb-1"
+                  className="text-[13px] font-medium mb-1.5"
                   style={{ color: scoreColor(result.score) }}
                 >
                   {result.score >= 70
-                    ? "Strong match"
+                    ? "High Compatibility Predicted"
                     : result.score >= 40
-                    ? "Moderate match"
-                    : "Weak match"}
+                    ? "Moderate Compatibility Predicted"
+                    : "Low Compatibility Predicted"}
                 </p>
-                <p className="text-xs text-white/50 leading-relaxed">{result.summary}</p>
+                <p className="text-[12px] text-[#888888] leading-relaxed">{result.summary}</p>
               </div>
             </div>
 
-            <div className="space-y-3 p-4 rounded-xl bg-white/3 border border-white/5">
-              <CategoryBar label="Skills"     value={result.breakdown.skills}     color={scoreColor(result.breakdown.skills)} />
-              <CategoryBar label="Experience" value={result.breakdown.experience} color={scoreColor(result.breakdown.experience)} />
-              <CategoryBar label="Education"  value={result.breakdown.education}  color={scoreColor(result.breakdown.education)} />
+            <div className="space-y-4 p-5 rounded-md bg-[#080808] border border-white/[0.04]">
+              <CategoryBar label="Skills Alignment"     value={result.breakdown.skills}     color={scoreColor(result.breakdown.skills)} />
+              <CategoryBar label="Experience Match" value={result.breakdown.experience} color={scoreColor(result.breakdown.experience)} />
+              <CategoryBar label="Education Overlay"  value={result.breakdown.education}  color={scoreColor(result.breakdown.education)} />
             </div>
           </div>
         ) : null}
 
         {/* JD input */}
         <div>
-          <label className="block text-sm font-medium text-white/70 mb-2">
-            {result ? "Re-score with updated job description" : "Paste the job description to score"}
+          <label className="block text-[12px] font-medium text-[#888888] mb-2 uppercase tracking-wide">
+            {result ? "Re-evaluate with updated parameters" : "Provide Job Description block"}
           </label>
           <textarea
-            className="w-full h-32 px-3 py-2.5 rounded-xl text-sm text-white placeholder:text-white/30 resize-none focus:outline-none focus:ring-2 focus:ring-indigo-500/40 border border-white/10 bg-white/5"
-            placeholder="Paste the job description here…"
+            className="w-full h-36 px-4 py-3 rounded-md text-[13px] text-white placeholder:text-[#444444] resize-none focus:outline-none focus:border-white/[0.2] focus:ring-1 focus:ring-white/[0.1] border border-white/[0.08] bg-[#080808] transition-colors"
+            placeholder="Paste raw text here..."
             value={jd}
             onChange={(e) => setJd(e.target.value)}
           />
-          {error && <p className="text-xs text-red-400 mt-1">{error}</p>}
+          {error && <p className="text-[11px] text-red-500 mt-2">{error}</p>}
           <button
             onClick={handleScore}
             disabled={loading || !jd.trim()}
-            className="mt-3 w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl font-medium text-white text-sm transition-all disabled:opacity-40"
-            style={{
-              background: loading
-                ? "rgba(99,102,241,0.4)"
-                : "linear-gradient(135deg, #6366f1, #8b5cf6)",
-            }}
+            className="mt-4 w-full flex items-center justify-center gap-2 h-10 rounded-md font-medium text-[13px] transition-colors disabled:opacity-40 bg-white text-black hover:bg-[#EAEAEA]"
           >
             {loading ? (
               <>
-                <RefreshCw className="w-4 h-4 animate-spin" />
-                Scoring with AI…
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                Processing request...
               </>
             ) : (
               <>
-                <Sparkles className="w-4 h-4" />
-                {result ? "Re-score" : "Score match"}
+                <Sparkles className="w-3.5 h-3.5" />
+                {result ? "Recalculate Score" : "Execute Scoring Model"}
               </>
             )}
           </button>
@@ -286,33 +281,33 @@ function ScoreModal({
 
 const STATUS_CONFIG = {
   submitted: {
-    label: "Submitted",
+    label: "Success",
     color: "text-emerald-400",
-    bg: "bg-emerald-500/15 border-emerald-500/25",
+    bg: "bg-emerald-500/10 border-emerald-500/20",
     Icon: CheckCircle2,
   },
   failed: {
     label: "Failed",
-    color: "text-red-400",
-    bg: "bg-red-500/15 border-red-500/25",
+    color: "text-red-500",
+    bg: "bg-red-500/10 border-red-500/20",
     Icon: XCircle,
   },
   skipped: {
     label: "Skipped",
-    color: "text-yellow-400",
-    bg: "bg-yellow-500/15 border-yellow-500/25",
+    color: "text-amber-500",
+    bg: "bg-amber-500/10 border-amber-500/20",
     Icon: SkipForward,
   },
   "already-applied": {
-    label: "Already Applied",
+    label: "Duplicate",
     color: "text-blue-400",
-    bg: "bg-blue-500/15 border-blue-500/25",
+    bg: "bg-blue-500/10 border-blue-500/20",
     Icon: BadgeCheck,
   },
   unpaid: {
-    label: "Unpaid",
-    color: "text-purple-400",
-    bg: "bg-purple-500/15 border-purple-500/25",
+    label: "Deferred",
+    color: "text-[#888888]",
+    bg: "bg-white/[0.04] border-white/[0.08]",
     Icon: Clock,
   },
 } as const;
@@ -322,9 +317,9 @@ function StatusBadge({ result }: { result: TrackedApplication["result"] }) {
   const { Icon } = cfg;
   return (
     <span
-      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium border ${cfg.bg} ${cfg.color}`}
+      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] text-[10px] uppercase tracking-wide font-medium border ${cfg.bg} ${cfg.color}`}
     >
-      <Icon className="w-3 h-3" />
+      <Icon className="w-3 h-3" strokeWidth={2.5} />
       {cfg.label}
     </span>
   );
@@ -340,28 +335,21 @@ function AppCard({
   onScore: (app: TrackedApplication) => void;
 }) {
   const hasScore = app.score !== undefined;
-  const scoreColor = hasScore
-    ? app.score! >= 70
-      ? "#22c55e"
-      : app.score! >= 40
-      ? "#f59e0b"
-      : "#ef4444"
-    : undefined;
 
   return (
-    <div className="group relative p-4 rounded-xl border border-white/8 bg-white/3 hover:bg-white/5 hover:border-indigo-500/30 transition-all duration-200">
-      <div className="flex items-start gap-4">
+    <div className="group relative p-5 rounded-lg border border-white/[0.06] bg-[#0A0A0A] hover:bg-[#0C0C0C] hover:border-white/[0.15] transition-all duration-300">
+      <div className="flex items-start gap-5">
         {/* Score ring or placeholder */}
         <div className="shrink-0 flex items-center justify-center">
           {hasScore ? (
-            <ScoreRing score={app.score!} size={64} />
+            <ScoreRing score={app.score!} size={56} />
           ) : (
             <div
-              className="w-16 h-16 rounded-full border-2 border-dashed border-white/15 flex items-center justify-center cursor-pointer hover:border-indigo-400/50 transition-colors"
+              className="w-14 h-14 rounded-full border border-dashed border-white/[0.15] flex items-center justify-center cursor-pointer hover:border-white/[0.4] transition-colors bg-[#050505]"
               onClick={() => onScore(app)}
-              title="Click to score"
+              title="Click to evaluate"
             >
-              <Sparkles className="w-5 h-5 text-white/25 group-hover:text-indigo-400/60 transition-colors" />
+              <Sparkles className="w-4 h-4 text-[#444444] group-hover:text-white transition-colors" />
             </div>
           )}
         </div>
@@ -370,13 +358,13 @@ function AppCard({
         <div className="flex-1 min-w-0">
           <div className="flex items-start justify-between gap-2 flex-wrap">
             <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h3 className="font-semibold text-white text-sm leading-tight truncate">
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <h3 className="font-medium text-white text-[14px] leading-tight truncate">
                   {app.jobTitle}
                 </h3>
                 <StatusBadge result={app.result} />
               </div>
-              <p className="text-xs text-white/50 mt-0.5">{app.company}</p>
+              <p className="text-[12px] text-[#888888] mt-1">{app.company}</p>
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
@@ -385,7 +373,7 @@ function AppCard({
                   href={app.jobUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="p-1.5 rounded-lg text-white/30 hover:text-white hover:bg-white/10 transition-colors"
+                  className="p-1.5 rounded-md text-[#666666] hover:text-white hover:bg-white/[0.04] transition-colors"
                   title="Open job posting"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
@@ -393,38 +381,38 @@ function AppCard({
               )}
               <button
                 onClick={() => onScore(app)}
-                className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border border-indigo-500/30 text-indigo-400 hover:bg-indigo-500/10 transition-colors"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[11px] font-medium border border-white/[0.08] text-[#888888] hover:bg-white hover:text-black hover:border-white transition-colors"
               >
                 <Sparkles className="w-3 h-3" />
-                {hasScore ? "Re-score" : "Score"}
+                {hasScore ? "Re-evaluate" : "Calculate Match"}
               </button>
             </div>
           </div>
 
           {/* Score summary */}
           {app.scoreSummary && (
-            <p className="text-xs mt-2 text-white/40 italic leading-relaxed">
-              "{app.scoreSummary}"
+            <p className="text-[12px] mt-3 text-[#666666] leading-relaxed border-l-2 border-white/[0.08] pl-3">
+              {app.scoreSummary}
             </p>
           )}
 
           {/* Breakdown mini bars */}
           {app.scoreBreakdown && (
-            <div className="flex items-center gap-3 mt-2.5">
+            <div className="flex items-center gap-4 mt-3 pt-3 border-t border-white/[0.04]">
               {(
                 ["skills", "experience", "education"] as const
               ).map((cat) => {
                 const val = app.scoreBreakdown![cat];
                 const c = val >= 70 ? "#22c55e" : val >= 40 ? "#f59e0b" : "#ef4444";
                 return (
-                  <div key={cat} className="flex items-center gap-1.5">
-                    <div className="w-10 h-1 rounded-full bg-white/5 overflow-hidden">
+                  <div key={cat} className="flex items-center gap-2">
+                    <span className="text-[9px] text-[#666666] uppercase tracking-wide">{cat.slice(0, 3)}</span>
+                    <div className="w-8 h-1 rounded-full bg-[#111] overflow-hidden">
                       <div
                         className="h-full rounded-full"
                         style={{ width: `${val}%`, backgroundColor: c }}
                       />
                     </div>
-                    <span className="text-[10px] text-white/30 capitalize">{cat.slice(0, 3)}</span>
                   </div>
                 );
               })}
@@ -432,16 +420,16 @@ function AppCard({
           )}
 
           {/* Footer */}
-          <div className="flex items-center gap-3 mt-2">
-            <span className="text-[11px] text-white/30">
+          <div className="flex items-center gap-3 mt-3">
+            <span className="text-[10px] text-[#444444] font-medium tracking-wide">
               {new Date(app.appliedAt).toLocaleDateString("en-US", {
                 month: "short",
                 day: "numeric",
                 year: "numeric",
-              })}
+              }).toUpperCase()}
             </span>
             {app.failureReason && (
-              <span className="text-[11px] text-red-400/70 truncate max-w-[280px]">
+              <span className="text-[11px] text-red-500/80 truncate max-w-[300px]">
                 · {app.failureReason}
               </span>
             )}
@@ -464,22 +452,22 @@ function StatsBar({ apps }: { apps: TrackedApplication[] }) {
     : null;
 
   const stats = [
-    { label: "Total applied",  value: total,     color: "text-white",        sub: null },
-    { label: "Submitted",      value: submitted,  color: "text-emerald-400",  sub: total ? `${Math.round((submitted / total) * 100)}%` : null },
-    { label: "Failed",         value: failed,     color: "text-red-400",      sub: null },
-    { label: "Avg score",      value: avgScore ?? "—", color: "text-indigo-400", sub: `${scored} scored` },
+    { label: "Total Monitored",  value: total,     color: "text-white",        sub: null },
+    { label: "Successful",      value: submitted,  color: "text-emerald-400",  sub: total ? `${Math.round((submitted / total) * 100)}%` : null },
+    { label: "Failures",         value: failed,     color: "text-red-500",      sub: null },
+    { label: "Mean Affinity",      value: avgScore ?? "—", color: "text-white", sub: `${scored} evaluated` },
   ];
 
   return (
-    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-8">
+    <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
       {stats.map(({ label, value, color, sub }) => (
         <div
           key={label}
-          className="p-4 rounded-xl border border-white/8 bg-white/3"
+          className="p-5 rounded-lg border border-white/[0.06] bg-[#0A0A0A]"
         >
-          <p className="text-xs text-white/40 mb-1">{label}</p>
-          <p className={`text-2xl font-bold ${color}`}>{value}</p>
-          {sub && <p className="text-[11px] text-white/30 mt-0.5">{sub}</p>}
+          <p className="text-[11px] text-[#888888] mb-1.5 uppercase tracking-wide">{label}</p>
+          <p className={`text-2xl font-medium ${color}`}>{value}</p>
+          {sub && <p className="text-[10px] text-[#444444] mt-1 font-medium">{sub}</p>}
         </div>
       ))}
     </div>
@@ -559,29 +547,30 @@ export default function ApplicationTracker() {
 
       <div className="space-y-6">
         {/* Header */}
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between mb-2">
           <div>
-            <h2 className="text-lg font-semibold flex items-center gap-2">
-              <TrendingUp className="w-5 h-5 text-indigo-400" />
-              Application Tracker
+            <h2 className="text-[13px] font-medium text-white flex items-center gap-2 uppercase tracking-wide">
+              <TrendingUp className="w-4 h-4 text-[#888888]" />
+              Telemetry Log
             </h2>
-            <p className="text-sm text-white/40 mt-0.5">
-              Every job applied to, with AI resume match scores
+            <p className="text-[12px] text-[#888888] mt-1">
+              Live feed of autonomous executions.
             </p>
           </div>
           <button
             onClick={fetchApps}
             disabled={loading}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm text-white/60 hover:text-white border border-white/10 hover:border-white/20 transition-colors disabled:opacity-40"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium text-[#888888] hover:text-white border border-white/[0.08] bg-[#080808] hover:bg-white/[0.04] transition-colors disabled:opacity-40"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-            Refresh
+            Sync Data
           </button>
         </div>
 
         {/* Error state */}
         {error && (
-          <div className="p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-sm text-red-400">
+          <div className="p-4 rounded-md border border-red-500/20 bg-red-500/10 text-[13px] text-red-500 flex items-start gap-2">
+            <div className="w-1.5 h-1.5 rounded-full bg-red-500 mt-1.5 shrink-0" />
             {error}
           </div>
         )}
@@ -591,18 +580,18 @@ export default function ApplicationTracker() {
 
         {/* Filters + Sort */}
         {apps.length > 0 && (
-          <div className="flex items-center justify-between gap-4 flex-wrap">
+          <div className="flex items-center justify-between gap-4 flex-wrap pb-6 border-b border-white/[0.04]">
             {/* Status filters */}
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <Filter className="w-3.5 h-3.5 text-white/30 shrink-0" />
+            <div className="flex items-center gap-2 flex-wrap">
+              <Filter className="w-3.5 h-3.5 text-[#666666] shrink-0 mr-1" />
               {STATUS_FILTERS.map(({ value, label }) => (
                 <button
                   key={value}
                   onClick={() => setFilterStatus(value)}
-                  className={`px-2.5 py-1 rounded-lg text-xs transition-colors ${
+                  className={`px-3 py-1.5 rounded-md text-[11px] font-medium uppercase tracking-wide transition-colors border ${
                     filterStatus === value
-                      ? "bg-indigo-600 text-white"
-                      : "bg-white/5 text-white/60 hover:bg-white/10"
+                      ? "bg-white text-black border-transparent"
+                      : "bg-[#080808] border-white/[0.08] text-[#888888] hover:text-white hover:border-white/[0.2]"
                   }`}
                 >
                   {label}
@@ -612,11 +601,11 @@ export default function ApplicationTracker() {
 
             {/* Sort */}
             <div className="flex items-center gap-2">
-              <ArrowUpDown className="w-3.5 h-3.5 text-white/30 shrink-0" />
+              <ArrowUpDown className="w-3.5 h-3.5 text-[#666666] shrink-0" />
               <select
                 value={sortMode}
                 onChange={(e) => setSortMode(e.target.value as SortMode)}
-                className="text-xs bg-white/5 border border-white/10 rounded-lg px-2 py-1 text-white/70 focus:outline-none focus:ring-1 focus:ring-indigo-500/40"
+                className="text-[12px] font-medium bg-[#080808] border border-white/[0.08] rounded-md px-3 py-1.5 text-white focus:outline-none focus:border-white/[0.2]"
               >
                 {SORT_OPTIONS.map(({ value, label }) => (
                   <option key={value} value={value}>
@@ -630,11 +619,11 @@ export default function ApplicationTracker() {
 
         {/* Loading skeleton */}
         {loading && (
-          <div className="space-y-3">
+          <div className="space-y-3 mt-6">
             {[...Array(4)].map((_, i) => (
               <div
                 key={i}
-                className="h-24 rounded-xl bg-white/3 border border-white/5 animate-pulse"
+                className="h-28 rounded-lg bg-[#0A0A0A] border border-white/[0.04] animate-pulse"
               />
             ))}
           </div>
@@ -642,25 +631,25 @@ export default function ApplicationTracker() {
 
         {/* Empty state */}
         {!loading && !error && apps.length === 0 && (
-          <div className="py-20 text-center">
-            <Briefcase className="w-12 h-12 text-white/10 mx-auto mb-4" />
-            <p className="text-white/40 text-sm font-medium">No applications tracked yet</p>
-            <p className="text-white/25 text-xs mt-1">
-              Run an auto-apply batch and applications will appear here
+          <div className="py-24 text-center border border-dashed border-white/[0.08] rounded-lg mt-6">
+            <Briefcase className="w-8 h-8 text-[#444444] mx-auto mb-4" strokeWidth={1} />
+            <p className="text-[#888888] text-[13px] font-medium">No telemetry data recorded.</p>
+            <p className="text-[#444444] text-[11px] mt-1 uppercase tracking-wide">
+              Initialize a deployment to begin tracking
             </p>
           </div>
         )}
 
         {/* No results for filter */}
         {!loading && !error && apps.length > 0 && filtered.length === 0 && (
-          <div className="py-12 text-center">
-            <p className="text-white/40 text-sm">No applications match this filter</p>
+          <div className="py-16 text-center border border-dashed border-white/[0.08] rounded-lg mt-6">
+            <p className="text-[#666666] text-[13px]">No records match the current filter parameters.</p>
           </div>
         )}
 
         {/* Application cards */}
         {!loading && filtered.length > 0 && (
-          <div className="space-y-3">
+          <div className="space-y-3 mt-6">
             {filtered.map((app) => (
               <AppCard
                 key={app.jobId}
